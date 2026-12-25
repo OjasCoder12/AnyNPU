@@ -68,3 +68,23 @@ class UniversalModelError(AnyNPUError):
 
 class LowRAMError(AnyNPUError):
     """Low-RAM plan preparation, loading or staged execution failure."""
+
+
+class MemoryAllocationError(AnyNPUError):
+    """Memory subsystem allocation or lifecycle failure."""
+
+
+class NativeRuntimeError(AnyNPUError):
+    """A Rust native core call failed or the native library is unavailable."""
+
+
+class ProviderContractError(AnyNPUError, ValueError):
+    """A provider plugin does not satisfy the versioned backend contract."""
+
+
+class ProfilingError(AnyNPUError):
+    """Execution profiling or trace parsing failed."""
+
+
+class LLMError(AnyNPUError):
+    """LLM runtime request, tokenizer or generation failure."""

@@ -275,6 +275,34 @@ def discover_runtime(ort: Any = None) -> RuntimeInfo:
 # ---------------------------------------------------------------------------
 
 
+def _parse_version(value: str) -> Optional[Tuple[int, ...]]:
+    """Parse dotted numeric versions; non-semver fake versions return None."""
+    text = (value or "").strip().split("+", 1)[0].split("-", 1)[0]
+    if not text:
+        return None
+    parts: List[int] = []
+    for piece in text.split("."):
+        if not piece.isdigit():
+            return None
+        parts.append(int(piece))
+    return tuple(parts) if parts else None
+
+
+def _ort_version_satisfies(current: str, minimum: Optional[str]) -> Tuple[bool, str]:
+    if not minimum:
+        return True, ""
+    current_parts = _parse_version(current)
+    minimum_parts = _parse_version(minimum)
+    if current_parts is None or minimum_parts is None:
+        return True, ""
+    width = max(len(current_parts), len(minimum_parts))
+    left = current_parts + (0,) * (width - len(current_parts))
+    right = minimum_parts + (0,) * (width - len(minimum_parts))
+    if left < right:
+        return False, f"ONNX Runtime {current} is older than required {minimum}"
+    return True, ""
+
+
 def _match_hardware(spec: ProviderSpec, hardware: HardwareReport) -> Tuple[str, int]:
     """Return (match kind, score adjustment) for a provider."""
     if spec.tier != NPU:
@@ -311,6 +339,18 @@ def provider_availability(
             provider_id=spec.id,
             available=False,
             reason="ONNX Runtime is not installed.",
+            install_hint=hint,
+            hardware_match=match,
+        )
+
+    version_ok, version_reason = _ort_version_satisfies(
+        runtime.ort_version, spec.min_ort_version
+    )
+    if not version_ok:
+        return ProviderAvailability(
+            provider_id=spec.id,
+            available=False,
+            reason=version_reason + ".",
             install_hint=hint,
             hardware_match=match,
         )
@@ -693,10 +733,29 @@ def _qnn_context_path(cache_dir: Path, model_hash: str) -> Path:
     return directory / f"{model_hash[:16]}_ctx.onnx"
 
 
-def _new_session_options(ort: Any, spec: ProviderSpec, availability: ProviderAvailability) -> Any:
+def _new_session_options(
+    ort: Any,
+    spec: ProviderSpec,
+    availability: ProviderAvailability,
+    *,
+    enable_profiling: bool = False,
+    profile_prefix: str = "",
+) -> Any:
     so = ort.SessionOptions()
     graph_level = getattr(ort, "GraphOptimizationLevel", None)
     ep_name = availability.ep_name
+    if enable_profiling:
+        try:
+            so.enable_profiling = True
+            if profile_prefix and hasattr(so, "profile_file_prefix"):
+                so.profile_file_prefix = profile_prefix
+            elif profile_prefix:
+                try:
+                    so.profile_file_prefix = profile_prefix
+                except Exception:
+                    pass
+        except Exception:
+            pass
     if (
         ep_name == "OpenVINOExecutionProvider"
         and availability.mode == "openvino_legacy"
@@ -724,6 +783,8 @@ def create_session_bundle(
     mode: str = "latency",
     cache_dir: Optional[Path] = None,
     provider_options: Optional[Dict[str, Any]] = None,
+    enable_profiling: bool = False,
+    profile_prefix: str = "",
 ) -> SessionBundle:
     """Create an ONNX Runtime session for one candidate provider.
 
@@ -755,7 +816,13 @@ def create_session_bundle(
     overrides = _stringify_options(provider_options)
 
     def open_session(use_cache: Optional[Path]) -> Tuple[Any, Dict[str, str], Dict[str, str]]:
-        so = _new_session_options(ort, spec, availability)
+        so = _new_session_options(
+            ort,
+            spec,
+            availability,
+            enable_profiling=enable_profiling,
+            profile_prefix=profile_prefix,
+        )
         session_config: Dict[str, str] = {}
         effective_model = model_arg
         cache_state["used_cached_ctx"] = False

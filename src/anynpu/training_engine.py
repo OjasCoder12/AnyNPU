@@ -1448,3 +1448,205 @@ def autotune_training(
         )
     finally:
         _restore_runtime(snapshot, profile, torch)
+
+
+@dataclass
+class TrainingCapabilities:
+    """Separate, verified training capability declaration for a PyTorch device.
+
+    Inference capability, accelerator training, mixed precision, optimizer and
+    LoRA/QLoRA support are reported separately and only marked verified after
+    an actual forward/backward/optimizer probe succeeds on the device.
+    """
+
+    device_id: str
+    device_type: str
+    backend: str
+    kind: str
+    torch_version: str
+    training_mode: str
+    inference_capable: bool
+    accelerator_training: bool
+    gradient_support_verified: bool
+    gradient_detail: str
+    optimizer_support_verified: bool
+    optimizer_modes: List[str]
+    mixed_precision_verified: bool
+    mixed_precision_detail: str
+    mixed_precision_dtype: Optional[str]
+    supports_lora: bool
+    supports_qlora: bool
+    lora_status: str
+    notes: List[str] = field(default_factory=list)
+
+    def to_dict(self) -> Dict[str, Any]:
+        return {
+            "device_id": self.device_id,
+            "device_type": self.device_type,
+            "backend": self.backend,
+            "kind": self.kind,
+            "torch_version": self.torch_version,
+            "training_mode": self.training_mode,
+            "inference_capable": self.inference_capable,
+            "accelerator_training": self.accelerator_training,
+            "gradient_support_verified": self.gradient_support_verified,
+            "gradient_detail": self.gradient_detail,
+            "optimizer_support_verified": self.optimizer_support_verified,
+            "optimizer_modes": list(self.optimizer_modes),
+            "mixed_precision_verified": self.mixed_precision_verified,
+            "mixed_precision_detail": self.mixed_precision_detail,
+            "mixed_precision_dtype": self.mixed_precision_dtype,
+            "supports_lora": self.supports_lora,
+            "supports_qlora": self.supports_qlora,
+            "lora_status": self.lora_status,
+            "notes": list(self.notes),
+        }
+
+
+def probe_training_capabilities(
+    device: Any = None, torch_module: Any = None
+) -> TrainingCapabilities:
+    """Verify training capability on a device with a real gradient probe.
+
+    Inference provider capability declarations (``anynpu.capabilities``) are
+    separate from training: this function tests actual PyTorch autograd,
+    optimizer stepping and optional mixed precision on the selected device and
+    never reports accelerator training unless the probe succeeds there.
+    """
+    torch = _torch(torch_module)
+    device_name = ""
+    if device is None:
+        from .training import select_training_device
+
+        selected = select_training_device(requested=None, torch_module=torch)
+        device = selected
+        device_name = selected.name
+    device_obj = _resolve_torch_device(device, torch)
+    profile = probe_device_profile(device, torch_module=torch)
+    device_type = profile.device_type
+    accelerator = bool(
+        profile.accelerator
+        or device_type in ("cuda", "mps", "xpu", "npu", "mlu", "hpu", "privateuseone")
+    )
+    gradient_verified = False
+    optimizer_verified = False
+    gradient_detail = ""
+    try:
+        torch.manual_seed(0)
+        linear = torch.nn.Linear(4, 2).to(device_obj)
+        inputs = torch.ones((2, 4), device=device_obj)
+        loss = linear(inputs).pow(2).mean()
+        loss.backward()
+        gradients = [p.grad for p in linear.parameters()]
+        gradient_verified = all(
+            grad is not None and bool(torch.isfinite(grad).all().item())
+            for grad in gradients
+        )
+        optimizer = torch.optim.AdamW(linear.parameters(), lr=1e-3)
+        optimizer.step()
+        optimizer_verified = all(
+            bool(torch.isfinite(p).all().item()) for p in linear.parameters()
+        )
+        gradient_detail = (
+            "tiny forward/backward produced finite gradients; AdamW step stayed finite"
+            if gradient_verified and optimizer_verified
+            else "non-finite gradient or parameter detected in probe"
+        )
+    except Exception as exc:  # pragma: no cover - depends on device plugin
+        gradient_detail = f"gradient probe failed: {excinfo(exc)}"
+
+    mixed_verified = False
+    mixed_dtype: Optional[str] = None
+    mixed_detail = ""
+    reduced_precisions = [p for p in profile.precision_options if p in ("bf16", "fp16")]
+    if not reduced_precisions:
+        mixed_detail = "device profile advertises no reduced-precision autocast option"
+    else:
+        errors: List[str] = []
+        for precision_name in reduced_precisions:
+            dtype = (
+                torch.bfloat16 if precision_name == "bf16" else torch.float16
+            )
+            try:
+                torch.manual_seed(0)
+                linear = torch.nn.Linear(4, 2).to(device_obj)
+                inputs = torch.ones((2, 4), device=device_obj)
+                with torch.autocast(
+                    device_type=device_type, dtype=dtype, enabled=True
+                ):
+                    outputs = linear(inputs)
+                    loss = outputs.float().pow(2).mean()
+                loss.backward()
+                finite = all(
+                    p.grad is not None and bool(torch.isfinite(p.grad).all().item())
+                    for p in linear.parameters()
+                )
+                if not finite or not math.isfinite(float(loss.detach().to("cpu").item())):
+                    raise TrainingError("non-finite loss/gradient under autocast")
+                mixed_verified = True
+                mixed_dtype = precision_name
+                mixed_detail = (
+                    f"{precision_name} autocast forward/backward produced finite "
+                    f"loss and gradients on {device_type}"
+                )
+                break
+            except Exception as exc:
+                errors.append(f"{precision_name}: {excinfo(exc)}")
+        if not mixed_verified:
+            mixed_detail = "autocast probe failed (" + "; ".join(errors) + ")"
+
+    supports_adapters = bool(gradient_verified and optimizer_verified)
+    if supports_adapters and device_type == "cpu":
+        lora_status = "implemented_and_verified"
+    elif supports_adapters:
+        lora_status = "implemented_hardware_validation_pending"
+    else:
+        lora_status = "unavailable_gradients_not_verified"
+    effective_accelerator = bool(gradient_verified and optimizer_verified and accelerator)
+    if effective_accelerator:
+        training_mode = "native_accelerator_training"
+    elif gradient_verified and optimizer_verified and device_type == "cpu":
+        training_mode = "cpu_training"
+    else:
+        training_mode = "unavailable"
+    notes = [
+        "Inference and training capabilities are declared separately; provider "
+        "availability in anynpu.capabilities is not training capability.",
+        "LoRA and QLoRA adapters are implemented in pure PyTorch (anynpu.lora) "
+        "with NF4 base quantization; no PEFT/bitsandbytes dependency is required.",
+        "Frozen-backbone feature extraction (anynpu train-head) is a separate "
+        "accelerator feature-extraction + CPU-head path, not end-to-end accelerator training.",
+    ]
+    if device_name:
+        notes.append(f"selected device name: {device_name}")
+    return TrainingCapabilities(
+        device_id=profile.device_id,
+        device_type=device_type,
+        backend=profile.backend,
+        kind=profile.kind,
+        torch_version=profile.torch_version,
+        training_mode=training_mode,
+        inference_capable=True,
+        accelerator_training=effective_accelerator,
+        gradient_support_verified=gradient_verified,
+        gradient_detail=gradient_detail,
+        optimizer_support_verified=optimizer_verified,
+        optimizer_modes=[
+            mode
+            for mode, supported in (
+                ("default", True),
+                ("fused", profile.supports_fused_optimizer),
+                ("foreach", profile.supports_optimizer_foreach),
+                ("legacy", profile.supports_optimizer_foreach),
+            )
+            if supported
+        ],
+        mixed_precision_verified=mixed_verified,
+        mixed_precision_detail=mixed_detail,
+        mixed_precision_dtype=mixed_dtype,
+        supports_lora=supports_adapters,
+        supports_qlora=supports_adapters,
+        lora_status=lora_status,
+        notes=notes,
+    )
+

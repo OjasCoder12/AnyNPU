@@ -14,3 +14,4 @@ venv/
 *.npz
 *.onnx.tmp
 /AnyNPU-public/
+/rust/target/

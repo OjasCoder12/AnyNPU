@@ -13,6 +13,12 @@ AnyNPU sits between AI models and the NPU vendors' software stacks:
 
 __version__ = "0.5.0"
 
+from .capabilities import (
+    BackendCapabilities,
+    capabilities_for_driver,
+    capabilities_report,
+    provider_capabilities,
+)
 from .driver import NPUDriver
 from .head_training import (
     FeatureSet,
@@ -33,6 +39,8 @@ from .lowram import (
     load_lowram_plan,
     prepare_lowram,
 )
+from .memory import MemoryAllocation, MemoryManager
+from .profiling import ExecutionProfile, profile_provider_execution
 from .models import (
     BenchmarkResult,
     HardwareDevice,
@@ -47,6 +55,7 @@ from .training_engine import (
     AutoTuneReport,
     DeviceProfile,
     Diagnosis,
+    TrainingCapabilities,
     TrainingPolicy,
     TrainingTask,
     TrialResult,
@@ -56,6 +65,7 @@ from .training_engine import (
     heuristic_policy,
     load_policy,
     probe_device_profile,
+    probe_training_capabilities,
     save_policy,
 )
 from .tuning import benchmark_model, lookup_tuned_provider, tune_model
@@ -65,6 +75,7 @@ __all__ = [
     "AcceleratedTrainer",
     "AutoModel",
     "AutoTuneReport",
+    "BackendCapabilities",
     "BenchmarkResult",
     "DeviceProfile",
     "Diagnosis",
@@ -74,14 +85,18 @@ __all__ = [
     "HeadTrainingOutcome",
     "HeadTrainingResult",
     "LinearHead",
+    "ExecutionProfile",
     "LowRAMError",
     "LowRAMPlan",
     "LowRAMSession",
+    "MemoryAllocation",
+    "MemoryManager",
     "NPUDriver",
     "ParityResult",
     "ProviderSpec",
     "RuntimeInfo",
     "SessionBundle",
+    "TrainingCapabilities",
     "TrainingPolicy",
     "TrainingTask",
     "TrialResult",
@@ -89,6 +104,8 @@ __all__ = [
     "autotune_training",
     "baseline_policy",
     "benchmark_model",
+    "capabilities_for_driver",
+    "capabilities_report",
     "create_lowram_bundle",
     "discover_runtime",
     "extract_features",
@@ -100,6 +117,9 @@ __all__ = [
     "load_policy",
     "lookup_tuned_provider",
     "prepare_lowram",
+    "profile_provider_execution",
+    "probe_training_capabilities",
+    "provider_capabilities",
     "prepare_model",
     "probe_device_profile",
     "save_policy",

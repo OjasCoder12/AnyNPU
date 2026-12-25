@@ -115,6 +115,8 @@ class NPUDriver:
         stage_mb: float = 64.0,
         memory_budget_mb: Optional[float] = None,
         max_loaded_stages: Optional[int] = None,
+        enable_profiling: bool = False,
+        profile_prefix: str = "",
     ) -> SessionBundle:
         """Create an inference session with automatic NPU selection/fallback.
 
@@ -176,6 +178,8 @@ class NPUDriver:
                     mode=mode,
                     cache_dir=cache_dir,
                     provider_options=provider_options,
+                    enable_profiling=enable_profiling,
+                    profile_prefix=profile_prefix,
                 )
             except ModelError:
                 raise
@@ -191,6 +195,22 @@ class NPUDriver:
                     )
                 )
                 last_errors.append(f"{candidate.id}: {truncate(str(exc), 300)}")
+                continue
+            except Exception as exc:
+                # Error isolation: a broken provider (including unexpected
+                # errors from vendor libraries) must not abort fallback.
+                elapsed = (time.perf_counter() - started) * 1000.0
+                message = truncate(f"{type(exc).__name__}: {exc}", 700)
+                attempts.append(
+                    Attempt(
+                        provider_id=candidate.id,
+                        provider_name=candidate.spec.name,
+                        success=False,
+                        elapsed_ms=elapsed,
+                        error=message,
+                    )
+                )
+                last_errors.append(f"{candidate.id}: {truncate(message, 300)}")
                 continue
             elapsed = (time.perf_counter() - started) * 1000.0
             # Guard against ORT silently dropping a classic EP it claimed to
@@ -244,6 +264,12 @@ class NPUDriver:
         kwargs["low_memory"] = True
         return self.create_session(model, **kwargs)
 
+    def profile(self, model: Any, **kwargs: Any) -> Any:
+        """Profile per-operation execution and return an ExecutionProfile."""
+        from .profiling import profile_provider_execution
+
+        return profile_provider_execution(self, model, **kwargs)
+
     def _raise_no_candidate(
         self, plan: SelectionPlan, requested: Optional[str], strict_npu: bool
     ) -> None:
@@ -283,18 +309,65 @@ class NPUDriver:
         warmup: int = 5,
         runs: int = 20,
         load_ms: Optional[float] = None,
+        trials: int = 1,
     ) -> BenchmarkResult:
-        """Benchmark an already-created session."""
+        """Benchmark a session with warmup, repeated trials and statistics.
+
+        Each trial performs ``runs`` timed iterations; per-trial medians and all
+        raw samples are retained so callers can make confidence-aware choices.
+        Memory/CPU metrics come from :mod:`psutil` when available; accelerator
+        utilization, energy and transfer overhead remain ``None`` unless a
+        provider-specific measurement exists (never guessed).
+        """
+        from .bench_stats import bootstrap_median_ci, summarize_samples
+
         if feeds is None:
             feeds = make_random_feeds(bundle, seed=0)
+        run_count = int(runs)
+        trial_count = max(1, int(trials))
+        if run_count < 1:
+            return BenchmarkResult(
+                provider_id=bundle.provider_id,
+                provider_name=bundle.provider_name,
+                tier=bundle.tier,
+                ep_used=list(bundle.ep_used),
+                error="runs must be at least 1",
+            )
+        process = None
+        baseline_rss = None
+        peak_rss = None
         try:
-            for _ in range(max(0, warmup)):
-                bundle.session.run(None, feeds)
-            latencies: List[float] = []
-            for _ in range(int(runs)):
+            import psutil  # type: ignore
+
+            process = psutil.Process()
+            baseline_rss = process.memory_info().rss
+            peak_rss = baseline_rss
+            process.cpu_percent(interval=None)  # prime the delta measurement
+        except Exception:
+            process = None
+        warmup_latencies: List[float] = []
+        try:
+            for _ in range(max(0, int(warmup))):
                 started = time.perf_counter()
                 bundle.session.run(None, feeds)
-                latencies.append((time.perf_counter() - started) * 1000.0)
+                warmup_latencies.append((time.perf_counter() - started) * 1000.0)
+            samples: List[float] = []
+            trial_medians: List[float] = []
+            for _trial in range(trial_count):
+                trial_latencies: List[float] = []
+                for _ in range(run_count):
+                    started = time.perf_counter()
+                    bundle.session.run(None, feeds)
+                    trial_latencies.append((time.perf_counter() - started) * 1000.0)
+                    if process is not None and peak_rss is not None:
+                        try:
+                            current = process.memory_info().rss
+                            if current > peak_rss:
+                                peak_rss = current
+                        except Exception:
+                            pass
+                samples.extend(trial_latencies)
+                trial_medians.append(float(np.median(trial_latencies)))
         except Exception as exc:
             return BenchmarkResult(
                 provider_id=bundle.provider_id,
@@ -303,7 +376,7 @@ class NPUDriver:
                 ep_used=list(bundle.ep_used),
                 error=truncate(str(exc), 500),
             )
-        if not latencies:
+        if not samples:
             return BenchmarkResult(
                 provider_id=bundle.provider_id,
                 provider_name=bundle.provider_name,
@@ -311,22 +384,60 @@ class NPUDriver:
                 ep_used=list(bundle.ep_used),
                 error="runs must be at least 1",
             )
-        arr = np.asarray(latencies, dtype=np.float64)
-        mean_ms = float(np.mean(arr))
+        stats = summarize_samples(samples)
+        mean_ms = float(stats["mean"])
+        median_ms = float(stats["median"])
+        ci = bootstrap_median_ci(samples, resamples=300, seed=1)
+        cpu_utilization = None
+        if process is not None:
+            try:
+                value = process.cpu_percent(interval=None)
+                if value is not None and math_isfinite(value):
+                    cpu_utilization = float(value)
+            except Exception:
+                cpu_utilization = None
+        peak_memory_mb = None
+        if baseline_rss is not None and peak_rss is not None:
+            peak_memory_mb = max(0.0, (peak_rss - baseline_rss) / (1024.0 * 1024.0))
+        warmup_mean = (
+            float(np.mean(np.asarray(warmup_latencies, dtype=np.float64)))
+            if warmup_latencies
+            else None
+        )
         return BenchmarkResult(
             provider_id=bundle.provider_id,
             provider_name=bundle.provider_name,
             tier=bundle.tier,
             ep_used=list(bundle.ep_used),
             mean_ms=mean_ms,
-            median_ms=float(np.median(arr)),
-            min_ms=float(np.min(arr)),
-            p95_ms=float(np.percentile(arr, 95)),
+            median_ms=median_ms,
+            min_ms=float(stats["min"]),
+            p95_ms=float(stats["p95"]),
             throughput_per_s=(1000.0 / mean_ms) if mean_ms > 0 else None,
             load_ms=load_ms,
-            runs=int(runs),
+            runs=run_count,
             warmup=int(warmup),
+            cold_start_ms=load_ms,
+            warmup_mean_ms=warmup_mean,
+            trials=trial_count,
+            trial_medians_ms=[float(v) for v in trial_medians],
+            samples_ms=[float(v) for v in samples],
+            stddev_ms=float(stats["stddev"]),
+            median_ci_low_ms=ci.get("low"),
+            median_ci_high_ms=ci.get("high"),
+            peak_memory_mb=peak_memory_mb,
+            cpu_utilization_pct=cpu_utilization,
+            accelerator_utilization_pct=None,
+            transfer_overhead_ms=None,
+            energy_joules=None,
         )
+
+
+def math_isfinite(value: Any) -> bool:
+    try:
+        return bool(np.isfinite(float(value)))
+    except Exception:
+        return False
 
 
 def benchmark_candidate(
@@ -342,6 +453,7 @@ def benchmark_candidate(
     reference_outputs: Optional[Sequence[np.ndarray]] = None,
     atol: float = 1e-2,
     rtol: float = 1e-2,
+    trials: int = 1,
 ) -> BenchmarkResult:
     """Create a session for one candidate, verify it, and measure latency.
 
@@ -392,7 +504,14 @@ def benchmark_candidate(
     parity: Optional[ParityResult] = None
     if reference_outputs is not None:
         parity = compare_outputs(outputs, reference_outputs, atol=atol, rtol=rtol)
-    result = driver.benchmark_bundle(bundle, feeds=feeds, warmup=warmup, runs=runs, load_ms=load_ms)
+    result = driver.benchmark_bundle(
+        bundle,
+        feeds=feeds,
+        warmup=warmup,
+        runs=runs,
+        load_ms=load_ms,
+        trials=trials,
+    )
     result.parity = parity
     return result
 

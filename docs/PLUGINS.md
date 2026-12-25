@@ -46,6 +46,8 @@ def provider():
 | `install_hints` | Tuple of `(platform_key, hint)`. Keys are checked in order: exact `system-arch` (e.g. `windows-arm64`, `linux-x64`, `macos-arm64`), then `system-*`, then `*`. Architectures are normalized (`amd64` → `x64`, `aarch64` → `arm64`). |
 | `summary`, `homepage`, `notes` | Documentation surfaced in `doctor --json` and reports. |
 | `quantized_model_hint` | Informational flag. |
+| `contract_version` | Must equal the current backend contract version (`1`); `register()` validates it and raises `ProviderContractError` on mismatch. |
+| `min_ort_version` | Optional minimum ONNX Runtime version; the provider is reported unavailable with a clear reason when the installed runtime is older. |
 
 ## 2. Register the entry point
 
@@ -117,6 +119,15 @@ driver = NPUDriver(hardware=hardware, runtime=discover_runtime())
 - Plugins add **ONNX Runtime execution providers** (classic provider lists).
   A non-ORT inference engine would need a core backend adapter — it is not
   covered by this entry-point contract yet.
+- Plugin loading is isolated: an import error, factory exception, non-iterable
+  result, invalid `ProviderSpec` or duplicate provider id is recorded in
+  `plugin_diagnostics()` (shown by `anynpu doctor` and
+  `anynpu capabilities --json`) instead of crashing discovery. A broken plugin
+  also cannot abort fallback during session creation; each failed attempt is
+  recorded.
+- Capability declarations for plugin providers are conservative
+  (`implemented_hardware_validation_pending` when available) and never claim
+  zero-copy or training support without evidence.
 - OpenVINO-style plugin EPs that require `OrtEpDevice` binding
   (`add_provider_for_devices`) are handled specifically for OpenVINO in
   `runtime.py`; other device-bound plugin EPs need similar handling.

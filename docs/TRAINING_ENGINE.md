@@ -266,6 +266,42 @@ profile, policy, demo settings and the full autotune report with every trial's
 policy, status, median/mean/min step time, samples/s, peak memory (CUDA),
 loss, error and selection flag, plus diagnosis evidence and notes.
 
+## Training capability probe and LoRA/QLoRA
+
+Inference and training declarations are separate. Inference providers
+(`anynpu capabilities`) declare `training.supported = false` unless they are a
+PyTorch training path; `anynpu train` and `anynpu.training_engine.probe_training_capabilities()`
+perform a real forward/backward/AdamW step and autocast probe on the selected
+device and report:
+
+- `mode`: `native_accelerator_training`, `cpu_training`, or `unavailable`
+- gradient support (`verified` / `not_implemented`), mixed-precision probe
+  result and dtype, optimizer compatibility
+- LoRA/QLoRA support flags and status, with notes explaining what was measured
+
+A device is not described as supporting NPU training unless the probe passed on
+that device. `train-head` reports
+`training_kind = accelerator_feature_extraction_plus_cpu_linear_head`
+explicitly: the backbone runs inference on the provider and the linear head
+trains on CPU.
+
+`anynpu.lora` provides pure-PyTorch LoRA and QLoRA without adding PEFT or
+bitsandbytes dependencies:
+
+```python
+from anynpu.lora import LoRAConfig, inject_lora, merge_lora, inject_qlora
+
+model = inject_lora(model, LoRAConfig(rank=8, alpha=16, target_modules=["q_proj", "v_proj"]))
+# train only lora_parameters(model); merge_lora(model) folds adapters back
+qmodel = inject_qlora(model, LoRAConfig(rank=8, alpha=16))
+```
+
+NF4 quantization uses a 16-value codebook (`NF4_CODEBOOK`); QLoRA keeps frozen
+NF4 weights as buffers and trains only LoRA parameters. Adapters serialize as
+`anynpu-lora-adapter-v1`. CPU paths are verified by unit tests; GPU/NPU
+training and QLoRA on physical accelerator hardware remain hardware-validation
+pending.
+
 ## Limitations and what was verified
 
 - **Verified on physical CPU** (Apple Silicon macOS, PyTorch 2.9): profiling,

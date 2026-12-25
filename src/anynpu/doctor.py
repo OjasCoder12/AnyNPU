@@ -7,7 +7,8 @@ from typing import Any, Dict, List, Optional
 from . import __version__
 from .driver import NPUDriver
 from .models import NPU, PlatformInfo
-from .providers import plugin_errors
+from ._native import native_status
+from .providers import plugin_diagnostics, plugin_errors
 from .training import probe_training_devices
 from .utils import format_table
 
@@ -58,6 +59,8 @@ def build_doctor_report(driver: NPUDriver, include_training: bool = True) -> Dic
         },
         "training": training,
         "plugin_errors": plugin_errors(),
+        "plugin_diagnostics": plugin_diagnostics(),
+        "native_core": native_status(),
     }
 
 
@@ -190,4 +193,13 @@ def render_doctor_text(report: Dict[str, Any]) -> str:
         lines.append("PROVIDER PLUGINS")
         for error in plugin_errors:
             lines.append(f"  - {error}")
+    native = report.get("native_core") or {}
+    lines.append("")
+    lines.append("RUST NATIVE CORE")
+    if native.get("available"):
+        lines.append(
+            f"  available (C ABI {native.get('abi_version')}): {native.get('path')}"
+        )
+    else:
+        lines.append(f"  not built/unavailable: {native.get('error', 'unknown')}")
     return "\n".join(lines)

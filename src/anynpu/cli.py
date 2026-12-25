@@ -12,6 +12,7 @@ from typing import Any, Dict, List, Optional, Sequence
 import numpy as np
 
 from . import __version__
+from .capabilities import capabilities_report
 from .detect import detect_hardware
 from .doctor import build_doctor_report, render_doctor_text
 from .driver import NPUDriver, parse_provider_options
@@ -24,9 +25,12 @@ from .head_training import (
     train_linear_head,
 )
 from .importer import import_model
+from .llm import RustLlmEngine, benchmark_generation, llm_info, load_hf_tokenizer
 from .lowram import load_lowram_plan, prepare_lowram
 from .models import BenchmarkResult
 from .prepare import prepare_model
+from .profiling import profile_provider_execution
+from .reliability import run_provider_conformance
 from .server import NPUServer, NPUService, parse_model_specs
 from .training import (
     acceleration_report,
@@ -34,6 +38,7 @@ from .training import (
     run_training_script,
     training_report,
 )
+from .training_engine import probe_training_capabilities
 from .tuning import (
     benchmark_model,
     clear_tuning_cache,
@@ -472,10 +477,18 @@ def _validate_runs_warmup(runs: int, warmup: int) -> None:
         raise ValueError("--warmup must not be negative")
 
 
+def _validate_trials(trials: int) -> None:
+    if trials < 1:
+        raise ValueError("--trials must be at least 1")
+
+
 def cmd_bench(args: argparse.Namespace) -> int:
     _validate_runs_warmup(args.runs, args.warmup)
+    _validate_trials(getattr(args, "trials", 3))
     driver = _load_driver()
     options = _options_from_args(args)
+    trials = getattr(args, "trials", 3)
+    concurrency = getattr(args, "concurrency", 1)
     results = benchmark_model(
         driver,
         args.model,
@@ -490,27 +503,34 @@ def cmd_bench(args: argparse.Namespace) -> int:
         rtol=args.rtol,
         seed=args.seed,
         batch_size=args.batch_size,
+        trials=trials,
+        concurrency=concurrency,
     )
     payload = {
         "model": str(args.model),
         "mode": args.mode,
         "runs": args.runs,
         "warmup": args.warmup,
+        "trials": trials,
+        "concurrency": concurrency,
         "results": [r.to_dict() for r in results],
     }
     if args.json:
         print(json_dumps(payload))
         return 0
-    print(f"Benchmark: {args.model} | mode={args.mode} | warmup={args.warmup} runs={args.runs}")
+    print(
+        f"Benchmark: {args.model} | mode={args.mode} | warmup={args.warmup} "
+        f"runs={args.runs} trials={trials}"
+    )
     print(_render_benchmark_table(results))
     eligible = [r for r in results if r.ok and (r.parity is None or r.parity.ok)]
     if eligible:
-        fastest = min(eligible, key=lambda r: r.mean_ms or float("inf"))
+        fastest = min(eligible, key=lambda r: r.median_ms or float("inf"))
         baseline = next((r for r in results if r.provider_id == "cpu" and r.ok), None)
-        if baseline and baseline.mean_ms and fastest.mean_ms and fastest.provider_id != "cpu":
+        if baseline and baseline.median_ms and fastest.median_ms and fastest.provider_id != "cpu":
             print(
                 f"\nFastest verified provider: {fastest.provider_id} "
-                f"({baseline.mean_ms / fastest.mean_ms:.2f}x vs CPU)."
+                f"({baseline.median_ms / fastest.median_ms:.2f}x vs CPU, median)."
             )
         else:
             print("\nFastest verified provider: cpu (no accelerator beat the CPU on this model).")
@@ -519,8 +539,12 @@ def cmd_bench(args: argparse.Namespace) -> int:
 
 def cmd_tune(args: argparse.Namespace) -> int:
     _validate_runs_warmup(args.runs, args.warmup)
+    _validate_trials(getattr(args, "trials", 3))
     driver = _load_driver()
     options = _options_from_args(args)
+    trials = getattr(args, "trials", 3)
+    min_improvement = getattr(args, "min_improvement", 0.05)
+    concurrency = getattr(args, "concurrency", 1)
     outcome = tune_model(
         driver,
         args.model,
@@ -536,17 +560,29 @@ def cmd_tune(args: argparse.Namespace) -> int:
         seed=args.seed,
         batch_size=args.batch_size,
         write_cache=not args.no_cache_write,
+        trials=trials,
+        min_improvement=min_improvement,
+        concurrency=concurrency,
     )
     payload = {"model": str(args.model), **outcome.to_dict()}
     if args.json:
         print(json_dumps(payload))
         return 0 if outcome.selected is not None else 1
-    print(f"Auto-tune: {args.model} | mode={args.mode} | warmup={args.warmup} runs={args.runs}")
+    print(
+        f"Auto-tune: {args.model} | mode={args.mode} | warmup={args.warmup} "
+        f"runs={args.runs} trials={trials} min_improvement={min_improvement}"
+    )
     print(_render_benchmark_table(outcome.results))
+    if outcome.selection:
+        print(f"\nSelection method: {outcome.selection.get('method')} - {outcome.selection.get('reason')}")
     if outcome.selected is not None:
         speedup = outcome.speedup_vs_cpu
         speedup_text = f", {speedup:.2f}x vs CPU" if speedup is not None else ""
         print(f"\nSelected: {outcome.selected.provider_id} - {outcome.selected.provider_name}{speedup_text}")
+        print(
+            "Execution attribution: unverified by timing; run `anynpu profile MODEL` to "
+            "confirm NPU_FULL/GPU_FULL/CPU_FULL/HYBRID/FALLBACK."
+        )
         if outcome.cache_written and outcome.cache_path:
             print(f"Saved tuning winner to {outcome.cache_path}; `anynpu run` will prefer it for this model/machine/mode.")
         elif outcome.cache_error:
@@ -556,6 +592,133 @@ def cmd_tune(args: argparse.Namespace) -> int:
     else:
         print("\nNo candidate produced outputs within tolerance; nothing was cached.")
     return 0 if outcome.selected is not None else 1
+
+
+def cmd_capabilities(args: argparse.Namespace) -> int:
+    driver = _load_driver()
+    provider_ids = [args.provider] if getattr(args, "provider", None) else None
+    report = capabilities_report(driver, provider_ids)
+    conformance = []
+    if getattr(args, "health_check", False):
+        if provider_ids:
+            targets = provider_ids
+        else:
+            targets = [
+                row["spec"].id
+                for row in driver.statuses()
+                if row["availability"].available
+            ]
+        for provider_id in targets:
+            conformance.append(
+                run_provider_conformance(driver, provider_id, runs=1, warmup=0)
+            )
+    payload = {**report, "conformance": conformance}
+    if args.json:
+        print(json_dumps(payload))
+        return 0
+    rows = []
+    for cap in report.get("providers", []):
+        validation = cap.get("validation", {})
+        rows.append(
+            [
+                cap["provider_id"],
+                cap["tier"],
+                cap["inference_status"],
+                ",".join(cap.get("dtypes", [])),
+                ",".join(cap.get("quantization_formats", [])) or "-",
+                str(cap.get("dynamic_shapes")),
+                str(cap.get("graph_compilation")),
+                "yes" if cap.get("training", {}).get("supported") else "no",
+                validation.get("execution_attribution", "requires_profile"),
+            ]
+        )
+    print(
+        format_table(
+            ["Provider", "Tier", "Inference", "Dtypes", "Quantization", "Dynamic", "Compile", "Backend training", "Attribution"],
+            rows,
+        )
+    )
+    for cap in report.get("providers", []):
+        for note in cap.get("notes", []):
+            print(f"note ({cap['provider_id']}): {note}")
+    native = report.get("native_core") or {}
+    if native.get("available"):
+        print(f"Rust native core: available (ABI {native.get('abi_version')}) at {native.get('path')}")
+    else:
+        print(f"Rust native core: unavailable ({native.get('error', 'not built')})")
+    for item in report.get("plugin_diagnostics", []) or []:
+        print(
+            f"plugin diagnostic: {item.get('plugin')} [{item.get('stage')}] "
+            f"{item.get('error_type')}: {item.get('error')}"
+        )
+    for entry in conformance:
+        print(
+            f"conformance {entry.get('provider_id')}: {entry.get('status')} "
+            f"({entry.get('elapsed_ms')} ms)"
+        )
+    return 0
+
+
+def cmd_profile(args: argparse.Namespace) -> int:
+    _validate_runs_warmup(args.runs, args.warmup)
+    driver = _load_driver()
+    options = _options_from_args(args)
+    profile = profile_provider_execution(
+        driver,
+        args.model,
+        provider=args.provider,
+        strict_npu=args.strict_npu,
+        allow_fallback=not args.no_fallback,
+        mode=args.mode,
+        cache_dir=_cache_dir_from_args(args),
+        provider_options=options or None,
+        runs=args.runs,
+        warmup=args.warmup,
+        seed=args.seed,
+        batch_size=args.batch_size,
+        output_path=args.output,
+    )
+    payload = {"model": str(args.model), **profile.to_dict()}
+    if args.json:
+        print(json_dumps(payload))
+        return 0
+    print(f"Profile: {args.model}")
+    print(
+        f"Provider: {profile.provider_id} ({profile.provider_name}, {profile.tier}) | "
+        f"EP: {profile.ep_name} | state: {profile.execution_state}"
+    )
+    print(
+        f"Nodes: {profile.unique_nodes} unique / {profile.node_executions} executions | "
+        f"target coverage {profile.target_coverage_percent:.1f}% | partitions: {profile.partition_count}"
+    )
+    if profile.nodes_by_provider:
+        print("Nodes by provider: " + ", ".join(f"{k}={v}" for k, v in profile.nodes_by_provider.items()))
+    print(
+        f"CPU fallback: {profile.cpu_fallback} | other accelerator fallback: "
+        f"{profile.fallback_to_other_accelerator} | attribution available: {profile.attribution_available}"
+    )
+    print(
+        f"Session load: {profile.session_load_ms} ms | backend init: {profile.backend_init_ms} ms | "
+        f"mean model_run: {profile.model_run_ms} ms | transfer overhead: {profile.transfer_overhead_ms} ms "
+        f"({profile.transfer_event_count} events)"
+    )
+    if profile.operations:
+        rows = [
+            [
+                item["op_name"],
+                item["provider"],
+                str(item["executions"]),
+                str(item["mean_ms"]),
+                str(item["total_ms"]),
+            ]
+            for item in profile.operations[:25]
+        ]
+        print(format_table(["Op", "Provider", "Execs", "Mean ms", "Total ms"], rows))
+    for note in profile.notes:
+        print(f"note: {note}")
+    if profile.trace_path:
+        print(f"Raw trace: {profile.trace_path}")
+    return 0
 
 
 def cmd_demo(args: argparse.Namespace) -> int:
@@ -639,15 +802,22 @@ def cmd_train(args: argparse.Namespace) -> int:
         return int(code)
     report = training_report()
     acceleration: Optional[Dict[str, Any]] = None
+    training_capabilities: Optional[Dict[str, Any]] = None
     if report.torch_available:
         try:
             acceleration = acceleration_report(requested_device=args.device)
         except Exception:
             acceleration = None
+        try:
+            training_capabilities = probe_training_capabilities(args.device).to_dict()
+        except Exception:
+            training_capabilities = None
     if args.json:
         payload = report.to_dict()
         if acceleration is not None:
             payload["acceleration"] = acceleration
+        if training_capabilities is not None:
+            payload["training_capabilities"] = training_capabilities
         print(json_dumps(payload))
         return 0
     if not report.torch_available:
@@ -687,6 +857,15 @@ def cmd_train(args: argparse.Namespace) -> int:
             f"threads={acceleration.get('cpu_threads')} "
             f"(logical {acceleration.get('logical_cores')}, physical {acceleration.get('physical_cores')}) | "
             + " | ".join(flags)
+        )
+    if training_capabilities is not None:
+        print(
+            f"Training capabilities ({training_capabilities['device_id']}): "
+            f"mode={training_capabilities['training_mode']} | "
+            f"gradients={'verified' if training_capabilities['gradient_support_verified'] else 'not verified'} | "
+            f"mixed precision={'verified (' + str(training_capabilities['mixed_precision_dtype']) + ')' if training_capabilities['mixed_precision_verified'] else 'not verified'} | "
+            f"LoRA={training_capabilities['lora_status']} | "
+            f"inference and training declarations are separate"
         )
     print(
         "\nRun `anynpu train --demo` for a built-in training test, "
@@ -788,6 +967,7 @@ def cmd_train_head(args: argparse.Namespace) -> int:
         "model": str(model_path),
         "dataset": dataset_text,
         "demo": bool(args.demo),
+        "training_kind": "accelerator_feature_extraction_plus_cpu_linear_head",
         **outcome.to_dict(),
         "saved_head": saved_path,
     }
@@ -798,6 +978,10 @@ def cmd_train_head(args: argparse.Namespace) -> int:
     extraction = outcome.extraction
     training = outcome.training
     print("Frozen-backbone head training")
+    print(
+        "Mode: accelerator feature extraction (frozen backbone) + CPU linear-head training; "
+        "not end-to-end accelerator backpropagation."
+    )
     print(f"Backbone: {model_path}" + (" (bundled tiny feature extractor)" if args.demo else ""))
     if args.demo:
         print(f"Dataset: synthetic demo ({extraction.samples} samples; labels derived from the extracted features)")
@@ -1069,6 +1253,146 @@ def cmd_infer(args: argparse.Namespace) -> int:
     rendered = json.dumps(payload.get("outputs"), indent=2, ensure_ascii=False, default=str)
     print(rendered if len(rendered) <= 6000 else rendered[:6000] + "\n... (truncated; use --json for full output)")
     return 0
+
+
+def cmd_llm(args: argparse.Namespace) -> int:
+    action = getattr(args, "llm_command", None)
+    info = llm_info()
+    if action == "info":
+        if args.json:
+            print(json_dumps(info))
+            return 0 if info.get("available") else 1
+        print(f"Rust LLM runtime: {'available' if info.get('available') else 'unavailable'}")
+        if info.get("error"):
+            print(f"error: {info['error']}")
+        if info.get("supported_architectures"):
+            print("Supported architectures: " + ", ".join(info["supported_architectures"]))
+        for name, status in sorted((info.get("features") or {}).items()):
+            print(f"  {name}: {status}")
+        if info.get("notes"):
+            print(f"note: {info['notes']}")
+        return 0 if info.get("available") else 1
+    if action not in ("generate", "bench"):
+        raise ValueError("Use `anynpu llm info`, `anynpu llm generate MODEL ...` or `anynpu llm bench MODEL ...`.")
+    if not info.get("available"):
+        raise ValueError(f"Rust LLM runtime is unavailable: {info.get('error')}")
+    if getattr(args, "quantize_q8", False) and getattr(args, "quantize_q4", False):
+        raise ValueError("Use either --quantize-q8 or --quantize-q4, not both.")
+    # parse prompt ids if given
+    prompt = getattr(args, "prompt", None)
+    prompt_ids_text = getattr(args, "prompt_ids", None)
+    tokenizer = None
+    if prompt_ids_text:
+        prompt_input: Any = [
+            int(part.strip()) for part in prompt_ids_text.split(",") if part.strip()
+        ]
+        if not prompt_input:
+            raise ValueError("--prompt-ids is empty")
+    else:
+        if not prompt:
+            raise ValueError("Provide --prompt TEXT or --prompt-ids ID,ID,...")
+        prompt_input = prompt
+        if getattr(args, "tokenizer", "auto") != "byte":
+            tokenizer = load_hf_tokenizer(args.model)
+            if tokenizer is None and getattr(args, "tokenizer", "auto") == "hf":
+                raise ValueError(
+                    "Could not load a Hugging Face tokenizer from the model directory"
+                )
+    with RustLlmEngine(
+        args.model,
+        quantize_q8=getattr(args, "quantize_q8", False),
+        quantize_q4=getattr(args, "quantize_q4", False),
+        threads=getattr(args, "threads", 0),
+        repeat_penalty=getattr(args, "repeat_penalty", 1.0),
+        kv_blocks=getattr(args, "kv_blocks", 256),
+        kv_block_size=getattr(args, "kv_block_size", 16),
+        chunked_prefill_tokens=getattr(args, "chunked_prefill", 128),
+        max_batch_tokens=getattr(args, "batch_tokens", 256),
+        max_num_seqs=getattr(args, "max_seqs", 8),
+    ) as engine:
+        if action == "generate":
+            if isinstance(prompt_input, str):
+                output = engine.generate(
+                    prompt_input,
+                    args.max_tokens,
+                    tokenizer=tokenizer,
+                    temperature=args.temperature,
+                    top_k=args.top_k,
+                    top_p=args.top_p,
+                    seed=args.seed,
+                    use_hf_tokenizer=getattr(args, "tokenizer", "auto") != "byte",
+                )
+            else:
+                output = engine.generate(
+                    prompt_input,
+                    args.max_tokens,
+                    temperature=args.temperature,
+                    top_k=args.top_k,
+                    top_p=args.top_p,
+                    seed=args.seed,
+                )
+            if args.json:
+                print(json_dumps(output))
+            else:
+                print(f"text: {output.get('text', '')}")
+                print(f"tokens: {output.get('tokens')}")
+                print(
+                    f"finish={output.get('finish_reason')} prompt_tokens={output.get('prompt_tokens')} "
+                    f"generated_tokens={output.get('generated_tokens')} "
+                    f"prefill_ms={output.get('prefill_ms')} decode_ms={output.get('decode_ms')} "
+                    f"total_ms={output.get('total_ms')} tokenizer={output.get('tokenizer', 'native')}"
+                )
+            return 0
+        # bench
+        if isinstance(prompt_input, str):
+            if tokenizer is None and getattr(args, "tokenizer", "auto") != "byte":
+                tokenizer = load_hf_tokenizer(args.model)
+            if tokenizer is not None:
+                ids = tokenizer.encode(prompt_input, add_special_tokens=False)
+                if hasattr(ids, "tolist"):
+                    ids = ids.tolist()
+                if ids and isinstance(ids[0], list):
+                    ids = ids[0]
+                token_ids = [int(v) for v in ids]
+            elif getattr(args, "tokenizer", "auto") == "byte":
+                token_ids = list(prompt_input.encode("utf-8"))
+            else:
+                raise ValueError(
+                    "Could not load a Hugging Face tokenizer; use --prompt-ids or --tokenizer byte"
+                )
+        else:
+            token_ids = list(prompt_input)
+        result = benchmark_generation(
+            engine,
+            token_ids,
+            args.max_tokens,
+            runs=args.runs,
+            warmup=args.warmup,
+            temperature=args.temperature,
+            top_k=args.top_k,
+            top_p=args.top_p,
+            seed=args.seed,
+        )
+        payload = {"model": str(args.model), "tokenizer": "hf" if tokenizer is not None else "native", **result}
+        if args.json:
+            print(json_dumps(payload))
+        else:
+            print(
+                f"LLM bench: {args.model} | prompt_tokens={len(token_ids)} max_tokens={args.max_tokens} "
+                f"runs={args.runs} warmup={args.warmup}"
+            )
+            print(
+                f"median decode={result['median_decode_ms']:.2f} ms p95={result['p95_decode_ms']:.2f} ms "
+                f"median tokens/s={result['median_tokens_per_s']:.2f}"
+            )
+            print(
+                f"engine: quantization={result['engine'].get('quantization', 'none')} "
+                f"threads={result['engine'].get('threads')} "
+                f"quantized={result['engine'].get('quantized')} "
+                f"kv_used_blocks={result['engine'].get('kv_cache', {}).get('used_blocks')} "
+                f"prefix_hits={result['engine'].get('kv_cache', {}).get('prefix_hits')}"
+            )
+        return 0
 
 
 def cmd_lowram(args: argparse.Namespace) -> int:
@@ -1452,6 +1776,62 @@ def build_parser() -> argparse.ArgumentParser:
     p.set_defaults(func=cmd_run)
 
     p = sub.add_parser(
+        "llm",
+        help="Dedicated Rust LLM runtime: model info, token generation and throughput benchmarks.",
+    )
+    llm_sub = p.add_subparsers(dest="llm_command")
+    li = llm_sub.add_parser("info", help="Show Rust LLM runtime architectures and feature statuses.")
+    li.add_argument("--json", action="store_true")
+    li.set_defaults(func=cmd_llm)
+
+    def _add_llm_common(lp: argparse.ArgumentParser) -> None:
+        lp.add_argument("--prompt", default=None, help="Text prompt (uses HF tokenizer when available).")
+        lp.add_argument("--prompt-ids", default=None, help="Comma-separated token ids.")
+        lp.add_argument("--max-tokens", type=int, default=32, help="Maximum new tokens (default: 32).")
+        lp.add_argument("--temperature", type=float, default=0.0, help="Sampling temperature; 0 = greedy.")
+        lp.add_argument("--top-k", type=int, default=0, help="Top-k filter (0 = disabled).")
+        lp.add_argument("--top-p", type=float, default=0.0, help="Top-p filter (0 = disabled).")
+        lp.add_argument("--seed", type=int, default=0, help="Sampling seed.")
+        lp.add_argument("--tokenizer", choices=("auto", "hf", "byte"), default="auto")
+        lp.add_argument("--quantize-q8", action="store_true", help="Quantize linear weights to Q8 blocks.")
+        lp.add_argument(
+            "--quantize-q4",
+            action="store_true",
+            help="Quantize linear weights to Q4 block-32 (fastest CPU path).",
+        )
+        lp.add_argument(
+            "--threads",
+            type=int,
+            default=0,
+            help="CPU worker threads for dense kernels (0 = auto-detect).",
+        )
+        lp.add_argument(
+            "--repeat-penalty",
+            type=float,
+            default=1.0,
+            help="Repetition penalty for generated tokens (1.0 disables; Ollama-like 1.1).",
+        )
+        lp.add_argument("--kv-blocks", type=int, default=256, help="Number of KV-cache blocks.")
+        lp.add_argument("--kv-block-size", type=int, default=16, help="Tokens per KV-cache block.")
+        lp.add_argument("--chunked-prefill", type=int, default=128, help="Max prefill tokens per chunk.")
+        lp.add_argument("--batch-tokens", type=int, default=256, help="Scheduler max tokens per step.")
+        lp.add_argument("--max-seqs", type=int, default=8, help="Scheduler max concurrent sequences.")
+        lp.add_argument("--json", action="store_true", help="Emit machine-readable JSON.")
+
+    lg = llm_sub.add_parser("generate", help="Generate tokens/text from a local model directory.")
+    lg.add_argument("model", help="Local model directory (config.json + model.safetensors).")
+    _add_llm_common(lg)
+    lg.set_defaults(func=cmd_llm)
+
+    lb = llm_sub.add_parser("bench", help="Repeated generation benchmark with prefill/decode timings.")
+    lb.add_argument("model", help="Local model directory (config.json + model.safetensors).")
+    lb.add_argument("--runs", type=int, default=3, help="Measured runs (default: 3).")
+    lb.add_argument("--warmup", type=int, default=1, help="Warmup runs (default: 1).")
+    _add_llm_common(lb)
+    lb.set_defaults(func=cmd_llm)
+    p.set_defaults(func=cmd_llm)
+
+    p = sub.add_parser(
         "lowram",
         help="Prepare/inspect low-RAM staged ONNX plans (weights stay on disk, one stage loads at a time).",
     )
@@ -1473,18 +1853,57 @@ def build_parser() -> argparse.ArgumentParser:
 
     p = sub.add_parser("bench", help="Benchmark NPU/GPU/CPU providers on a model and verify parity.")
     p.add_argument("model", help="Path to an .onnx model.")
-    p.add_argument("--runs", type=int, default=20, help="Timed runs per provider (default: 20).")
+    p.add_argument("--runs", type=int, default=20, help="Timed runs per provider per trial (default: 20).")
     p.add_argument("--warmup", type=int, default=5, help="Warmup runs per provider (default: 5).")
+    p.add_argument("--trials", type=int, default=3, help="Repeated measurement trials (default: 3).")
+    p.add_argument("--concurrency", type=int, default=1, help="Recorded concurrency dimension (default: 1).")
     _add_common_run_args(p)
     p.set_defaults(func=cmd_bench)
 
     p = sub.add_parser("tune", help="Benchmark, verify and cache the fastest correct provider for a model.")
     p.add_argument("model", help="Path to an .onnx model.")
-    p.add_argument("--runs", type=int, default=10, help="Timed runs per provider (default: 10).")
+    p.add_argument("--runs", type=int, default=10, help="Timed runs per provider per trial (default: 10).")
     p.add_argument("--warmup", type=int, default=3, help="Warmup runs per provider (default: 3).")
+    p.add_argument("--trials", type=int, default=3, help="Repeated measurement trials (default: 3).")
+    p.add_argument(
+        "--min-improvement",
+        type=float,
+        default=0.05,
+        help="Minimum relative speedup required with 95% confidence (default: 0.05).",
+    )
+    p.add_argument("--concurrency", type=int, default=1, help="Recorded concurrency dimension (default: 1).")
     p.add_argument("--no-cache-write", action="store_true", help="Do not write the tuning cache.")
     _add_common_run_args(p)
     p.set_defaults(func=cmd_tune)
+
+    p = sub.add_parser(
+        "capabilities",
+        help="Show capability-based backend declarations and optionally run provider conformance checks.",
+    )
+    p.add_argument("--provider", "-p", default=None, help="Limit to one provider id/alias.")
+    p.add_argument("--health-check", action="store_true", help="Run end-to-end conformance checks.")
+    p.add_argument("--json", action="store_true", help="Emit machine-readable JSON.")
+    p.set_defaults(func=cmd_capabilities)
+
+    p = sub.add_parser(
+        "profile",
+        help="Profile per-operation execution and classify NPU_FULL/GPU_FULL/CPU_FULL/HYBRID/FALLBACK.",
+    )
+    p.add_argument("model", help="Path to an ONNX model or ONNX bundle.")
+    p.add_argument("--provider", "-p", default=None, help="Provider id or alias (auto if omitted).")
+    p.add_argument("--mode", choices=("latency", "throughput", "efficiency"), default="latency")
+    p.add_argument("--runs", type=int, default=3, help="Profiled runs after warmup (default: 3).")
+    p.add_argument("--warmup", type=int, default=1, help="Warmup runs before profiling (default: 1).")
+    p.add_argument("--seed", type=int, default=0, help="Random seed for synthetic inputs.")
+    p.add_argument("--batch-size", type=int, default=None, help="Batch size for dynamic first dimensions.")
+    p.add_argument("--output", "-o", default=None, help="Save the raw ONNX Runtime profile trace JSON.")
+    p.add_argument("--cache", action="store_true", help="Enable provider compilation caches.")
+    p.add_argument("--cache-dir", default=None, help="Custom provider cache directory.")
+    p.add_argument("--provider-option", action="append", default=[], metavar="KEY=VALUE")
+    p.add_argument("--strict-npu", action="store_true", help="Only NPU-tier providers.")
+    p.add_argument("--no-fallback", action="store_true", help="Do not fall back to another provider.")
+    p.add_argument("--json", action="store_true", help="Emit machine-readable JSON.")
+    p.set_defaults(func=cmd_profile)
 
     p = sub.add_parser("demo", help="Benchmark the bundled tiny model on every usable provider.")
     p.add_argument("--runs", type=int, default=20, help="Timed runs per provider (default: 20).")

@@ -1,0 +1,18 @@
+[package]
+name = "anynpu-python"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+
+[lib]
+path = "src/lib.rs"
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+anynpu-core = { path = "../anynpu-core" }
+anynpu-api = { path = "../anynpu-api" }
+anynpu-bench = { path = "../anynpu-bench" }
+anynpu-memory = { path = "../anynpu-memory" }
+anynpu-llm = { path = "../anynpu-llm" }
+anynpu-scheduler = { path = "../anynpu-scheduler" }

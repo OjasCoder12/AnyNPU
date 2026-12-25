@@ -150,6 +150,8 @@ class ProviderSpec:
     notes: str = ""
     quantized_model_hint: bool = False
     builtin: bool = True
+    contract_version: int = 1
+    min_ort_version: Optional[str] = None
 
     @property
     def is_npu(self) -> bool:
@@ -181,6 +183,8 @@ class ProviderSpec:
             "notes": self.notes,
             "quantized_model_hint": self.quantized_model_hint,
             "builtin": self.builtin,
+            "contract_version": self.contract_version,
+            "min_ort_version": self.min_ort_version,
         }
 
 
@@ -228,7 +232,14 @@ class ParityResult:
 
 @dataclass
 class BenchmarkResult:
-    """Latency/throughput measurement for one provider on one model."""
+    """Latency/throughput/statistics measurement for one provider on one model.
+
+    Extended workload-aware fields default to ``None`` when a metric cannot be
+    measured honestly (for example accelerator utilization or energy without
+    hardware counters). ``execution_state`` stays ``None`` until verified with
+    :mod:`anynpu.profiling`; provider availability alone is never execution
+    proof.
+    """
 
     provider_id: str
     provider_name: str
@@ -245,6 +256,23 @@ class BenchmarkResult:
     parity: Optional[ParityResult] = None
     error: str = ""
     selected: bool = False
+    cold_start_ms: Optional[float] = None
+    warmup_mean_ms: Optional[float] = None
+    trials: int = 1
+    trial_medians_ms: List[float] = field(default_factory=list)
+    samples_ms: List[float] = field(default_factory=list)
+    stddev_ms: Optional[float] = None
+    median_ci_low_ms: Optional[float] = None
+    median_ci_high_ms: Optional[float] = None
+    peak_memory_mb: Optional[float] = None
+    cpu_utilization_pct: Optional[float] = None
+    accelerator_utilization_pct: Optional[float] = None
+    transfer_overhead_ms: Optional[float] = None
+    energy_joules: Optional[float] = None
+    power_state: Optional[str] = None
+    workload: Optional[Dict[str, Any]] = None
+    execution_state: Optional[str] = None
+    execution_verified: bool = False
 
     @property
     def ok(self) -> bool:
@@ -269,6 +297,33 @@ class BenchmarkResult:
             "parity": None if self.parity is None else self.parity.to_dict(),
             "error": self.error,
             "selected": self.selected,
+            "cold_start_ms": None if self.cold_start_ms is None else round(self.cold_start_ms, 4),
+            "warmup_mean_ms": None
+            if self.warmup_mean_ms is None
+            else round(self.warmup_mean_ms, 4),
+            "trials": self.trials,
+            "trial_medians_ms": [round(v, 4) for v in self.trial_medians_ms],
+            "samples_ms": [round(v, 4) for v in self.samples_ms],
+            "stddev_ms": None if self.stddev_ms is None else round(self.stddev_ms, 4),
+            "median_ci_low_ms": None
+            if self.median_ci_low_ms is None
+            else round(self.median_ci_low_ms, 4),
+            "median_ci_high_ms": None
+            if self.median_ci_high_ms is None
+            else round(self.median_ci_high_ms, 4),
+            "peak_memory_mb": None if self.peak_memory_mb is None else round(self.peak_memory_mb, 3),
+            "cpu_utilization_pct": None
+            if self.cpu_utilization_pct is None
+            else round(self.cpu_utilization_pct, 2),
+            "accelerator_utilization_pct": self.accelerator_utilization_pct,
+            "transfer_overhead_ms": None
+            if self.transfer_overhead_ms is None
+            else round(self.transfer_overhead_ms, 4),
+            "energy_joules": self.energy_joules,
+            "power_state": self.power_state,
+            "workload": self.workload,
+            "execution_state": self.execution_state,
+            "execution_verified": self.execution_verified,
         }
 
 

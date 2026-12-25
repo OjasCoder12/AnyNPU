@@ -4,6 +4,43 @@ All notable changes to AnyNPU are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and versions use
 [Semantic Versioning](https://semver.org/).
 
+## [Unreleased]
+
+### Added
+
+- **Versioned capability-based backend architecture (`anynpu.capabilities`, `anynpu capabilities`)**:
+  - `ProviderSpec` now carries `contract_version` (1) and optional `min_ort_version`; built-in providers declare minimum ONNX Runtime versions; plugin specs are validated and loaded with error isolation plus `plugin_diagnostics()`.
+  - Per-backend `BackendCapabilities` declarations (ops, tensor formats, dtypes, quantization, memory, dynamic shapes, synchronization, graph compilation/cache, separate inference/training status, validation evidence) with honest `implemented_and_verified` vs `implemented_hardware_validation_pending` labels; `zero_copy` is declared `false` everywhere.
+  - `run_provider_conformance()` and `anynpu capabilities --health-check` check availability, session creation, execution and CPU parity.
+- **Real execution-provider profiling (`anynpu.profiling`, `anynpu profile`)**:
+  - Extended ORT session creation with profiling options; parses real traces into per-op provider attribution, graph partitions, transfer events, backend init/model run timings.
+  - Execution-state classification `NPU_FULL`, `GPU_FULL`, `CPU_FULL`, `HYBRID`, `FALLBACK`, `UNKNOWN`; missing provider attribution reports `UNKNOWN` instead of guessing.
+- **Workload-aware confidence benchmarking and tuning (`anynpu.workload`, `anynpu.bench_stats`)**:
+  - `WorkloadDimensions` with model hash/architecture, backend, hardware, driver/firmware, runtime versions, batch, input/output sequence lengths, dtype, quantization, concurrency and power state; workload-aware cache keys, system fingerprint and measured-workload validation.
+  - `BenchmarkResult` extended with cold start, warmup mean, repeated trials/samples, bootstrap median CI, peak memory, CPU utilization, honest nullable accelerator/transfer/energy fields, execution state and verification flag.
+  - Tuning defaults to 3 trials with bootstrap 95% CI and `--min-improvement` (default 0.05); conservative selection keeps CPU unless an accelerated candidate is significantly faster; existing cache format version 1 remains readable.
+- **Native Rust workspace (`rust/`, 12 crates, std-only)**:
+  - `anynpu-core`, `anynpu-api`, `anynpu-cli` (`anynpu-rs`), `anynpu-device`, `anynpu-memory`, `anynpu-tensor`, `anynpu-scheduler`, `anynpu-model`, `anynpu-llm`, `anynpu-bench`, `anynpu-quant`, `anynpu-python` (C ABI with panic isolation and handles).
+  - Versioned C ABI bridge `anynpu._native`; Python `MemoryManager` uses the Rust pool via C ABI with a pure-Python fallback (bounded pool, reuse/coalescing, fragmentation/utilization stats, RAII ownership, transfer tracking, synchronization).
+- **Dedicated LLM runtime (`anynpu-llm`, `anynpu.llm`, `anynpu llm`)**: architecture detection (llama/mistral/qwen2/smollm; gpt2 rejected), SafeTensors F32/F16/BF16 loading, F32/Q8 block-64/Q4 block-64 linear weights, fused QKV/gate-up projections, cached RoPE tables, vectorized SiLU/softmax, ARMv8.2 SDOT kernels (including bias-corrected 4-row Q4 decode), persistent multithreaded worker pool (`--threads`, default 3 on Apple Silicon), RMSNorm/RoPE/GQA/SwiGLU forward, paged KV cache with fixed blocks/refcounts/prefix caching/worst-case admission, continuous-batching scheduler with priorities/chunked prefill/backpressure, greedy/temperature/top-k/top-p sampling with repeat penalty (`--repeat-penalty`), streaming and cancellation, honest feature report (`anynpu llm info`). Python wrapper supports local Hugging Face tokenizers via `transformers`, streaming/cancel, Q4/Q8/threads/repeat-penalty options and repeated benchmark helper.
+- **Training capability separation and LoRA/QLoRA (`anynpu.training_engine`, `anynpu.lora`)**:
+  - `probe_training_capabilities()` performs real gradient/optimizer/autocast probes and reports inference and training support separately (`native_accelerator_training`, `cpu_training`, `unavailable`); `anynpu train` reports these capabilities.
+  - Pure-PyTorch `LoRALinear`/`QLoRALinear` with NF4 codebook, injection, merging and adapter save/load (`anynpu-lora-adapter-v1`); `train-head` now labels accelerator feature extraction vs CPU head training.
+- Docs: `docs/ARCHITECTURE_AUDIT.md`, `docs/HARDWARE_MATRIX.md`, `docs/LLM_RUNTIME.md`, `docs/MEMORY.md`, `docs/PROFILING.md`, `docs/BENCHMARKING.md`, `rust/README.md`.
+- Tests: Rust workspace tests (81) and Python tests for native core, capabilities/reliability, profiling, workload tuning, training capabilities/LoRA and LLM wrapper (41 new tests).
+
+### Fixed
+
+- Provider fallback in `NPUDriver.create_session` now isolates unexpected exceptions from a broken candidate provider and records the attempt instead of aborting selection.
+- Plugin discovery isolates import, factory, iteration, contract-validation and duplicate-id errors into diagnostics so one broken plugin cannot crash discovery.
+- `anynpu doctor` now reports plugin diagnostics and native Rust core availability.
+
+### Changed
+
+- LLM CPU performance on SmolLM-135M (Apple M1, CPU-only): previous scalar F32 engine 6.57 tok/s decode; optimized Q4 block-64 engine now ~242 tok/s single-threaded and ~393–462 tok/s with default 3 threads at 32 tokens (Q8 quality mode ~289 tok/s). In alternating runs against basic Ollama `smollm:135m` (Q4_0, CPU llama.cpp, 4 threads) under moderate load AnyNPU Q4 measured 393.2 vs 350.4 tok/s median (best 475.2 vs 426.6); under heavy background load it measured 358.8 vs 398.7 tok/s. Q4 is lossy and requires repeat penalty 1.1 for coherent greedy SmolLM output; results vary with shared-machine load and GPU/Metal was not measured.
+- Provider selection/benchmark reports distinguish measured values from unmeasured nullable fields and no longer imply accelerator execution from provider availability; `anynpu tune` prints an execution-attribution note pointing to `anynpu profile`.
+- README documents new commands, workload-aware tuning, Rust core/LLM status and honest hardware-validation limitations.
+
 ## [0.5.0] - 2026-12-25
 
 ### Added

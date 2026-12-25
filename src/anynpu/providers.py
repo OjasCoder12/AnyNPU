@@ -12,11 +12,13 @@ add new providers without changing AnyNPU:
 from __future__ import annotations
 
 import importlib.metadata
-from typing import Dict, List, Optional
+from typing import Any, Dict, List, Optional
 
+from .errors import ProviderContractError
 from .models import CPU, GPU, NPU, ProviderSpec
 
 ENTRY_POINT_GROUP = "anynpu.providers"
+BACKEND_CONTRACT_VERSION = 1
 
 # Friendly aliases accepted by the CLI and Python API.
 _ALIASES: Dict[str, Optional[str]] = {
@@ -76,6 +78,7 @@ def _builtin_specs() -> List[ProviderSpec]:
                 "Core ML may still place unsupported ops on CPU/GPU. Apple does not expose the ANE for "
                 "PyTorch training; training on Apple Silicon uses MPS (GPU)."
             ),
+            min_ort_version="1.18.0",
         ),
         ProviderSpec(
             id="qnn",
@@ -118,6 +121,7 @@ def _builtin_specs() -> List[ProviderSpec]:
                 "QNN's GPU backend but HTP wants lower precision; unsupported ops are not offloaded."
             ),
             quantized_model_hint=True,
+            min_ort_version="1.18.0",
         ),
         ProviderSpec(
             id="openvino",
@@ -160,6 +164,7 @@ def _builtin_specs() -> List[ProviderSpec]:
                 "Prefers static shapes and FP16 on the NPU. Unsupported ops are partitioned back to CPU. "
                 "AnyNPU supports both the modern plugin EP package and Intel's legacy EP."
             ),
+            min_ort_version="1.23.0",
         ),
         ProviderSpec(
             id="vitisai",
@@ -193,6 +198,7 @@ def _builtin_specs() -> List[ProviderSpec]:
                 "compiled executable. INT8 / BF16 quantized models with static shapes are the main target."
             ),
             quantized_model_hint=True,
+            min_ort_version="1.18.0",
         ),
         ProviderSpec(
             id="nnapi",
@@ -219,6 +225,7 @@ def _builtin_specs() -> List[ProviderSpec]:
                 "NNAPI acceleration depends on the phone/tablet vendor's driver. AnyNPU treats it as a "
                 "best-effort NPU tier provider and verifies it against the CPU reference."
             ),
+            min_ort_version="1.18.0",
         ),
         ProviderSpec(
             id="cuda",
@@ -246,6 +253,7 @@ def _builtin_specs() -> List[ProviderSpec]:
             ),
             homepage="https://onnxruntime.ai/docs/execution-providers/CUDA-ExecutionProvider.html",
             notes="Used as an accelerated fallback when no NPU execution provider is usable.",
+            min_ort_version="1.18.0",
         ),
         ProviderSpec(
             id="rocm",
@@ -269,6 +277,7 @@ def _builtin_specs() -> List[ProviderSpec]:
             ),
             homepage="https://onnxruntime.ai/docs/execution-providers/ROCm-ExecutionProvider.html",
             notes="GPU fallback; does not use the Ryzen AI NPU (see vitisai).",
+            min_ort_version="1.18.0",
         ),
         ProviderSpec(
             id="directml",
@@ -295,6 +304,7 @@ def _builtin_specs() -> List[ProviderSpec]:
                 "Fallback acceleration on Windows. DirectML supports opsets up to 20 and runs on DirectX 12 "
                 "devices; it is not a vendor NPU stack."
             ),
+            min_ort_version="1.18.0",
         ),
         ProviderSpec(
             id="cpu",
@@ -313,6 +323,7 @@ def _builtin_specs() -> List[ProviderSpec]:
             ),
             homepage="https://onnxruntime.ai/docs/execution-providers/",
             notes="The safe fallback for every machine and the reference for numerical checks.",
+            min_ort_version="1.18.0",
         ),
     ]
 
@@ -320,6 +331,7 @@ def _builtin_specs() -> List[ProviderSpec]:
 _REGISTRY: Dict[str, ProviderSpec] = {}
 _LOADED_PLUGINS = False
 _PLUGIN_ERRORS: List[str] = []
+_PLUGIN_DIAGNOSTICS: List[Dict[str, str]] = []
 
 
 def _reset_registry_for_tests() -> None:
@@ -327,20 +339,50 @@ def _reset_registry_for_tests() -> None:
     global _LOADED_PLUGINS
     _REGISTRY.clear()
     _PLUGIN_ERRORS.clear()
+    _PLUGIN_DIAGNOSTICS.clear()
     _LOADED_PLUGINS = False
     for spec in _builtin_specs():
         _REGISTRY[spec.id] = spec
     load_plugins()
 
 
+def _validate_provider_spec(spec: Any) -> None:
+    """Validate the versioned provider contract before registration/use."""
+    if not isinstance(spec, ProviderSpec):
+        raise ProviderContractError("provider must be a ProviderSpec")
+    if spec.tier not in (NPU, GPU, CPU):
+        raise ProviderContractError(f"provider {spec.id!r} has invalid tier {spec.tier!r}")
+    if not spec.id or not isinstance(spec.id, str):
+        raise ProviderContractError("provider id must not be empty")
+    if any(not (ch.isalnum() or ch in "-_.") for ch in spec.id):
+        raise ProviderContractError(f"provider id {spec.id!r} has invalid characters")
+    if not isinstance(spec.priority, int):
+        raise ProviderContractError(f"provider {spec.id!r} priority must be an integer")
+    if not spec.summary or not isinstance(spec.summary, str):
+        raise ProviderContractError(f"provider {spec.id!r} must have a summary")
+    if spec.runtime not in ("ort", "openvino"):
+        raise ProviderContractError(
+            f"provider {spec.id!r} uses unsupported runtime {spec.runtime!r}"
+        )
+    ep_names = spec.ep_names
+    if isinstance(ep_names, (list, tuple)) is False:
+        raise ProviderContractError(f"provider {spec.id!r} ep_names must be a tuple of strings")
+    if ep_names and any(not isinstance(name, str) or not name for name in ep_names):
+        raise ProviderContractError(f"provider {spec.id!r} has an invalid EP name")
+    if not ep_names:
+        raise ProviderContractError(f"provider {spec.id!r} must declare at least one EP name")
+    if spec.contract_version != BACKEND_CONTRACT_VERSION:
+        raise ProviderContractError(
+            f"provider {spec.id!r} contract_version {spec.contract_version} is incompatible "
+            f"with supported version {BACKEND_CONTRACT_VERSION}"
+        )
+
+
 def register(spec: ProviderSpec, replace: bool = False) -> None:
     """Register an extra provider (or replace a built-in one)."""
-    if spec.tier not in (NPU, GPU, CPU):
-        raise ValueError(f"provider {spec.id!r} has invalid tier {spec.tier!r}")
-    if not spec.id:
-        raise ValueError("provider id must not be empty")
+    _validate_provider_spec(spec)
     if spec.id in _REGISTRY and not replace:
-        raise ValueError(f"provider {spec.id!r} is already registered")
+        raise ProviderContractError(f"provider {spec.id!r} is already registered")
     _REGISTRY[spec.id] = spec
 
 
@@ -348,8 +390,24 @@ def unregister(provider_id: str) -> None:
     _REGISTRY.pop(provider_id, None)
 
 
+def _record_plugin_error(plugin_name: str, exc: Exception, stage: str = "load") -> None:
+    _PLUGIN_ERRORS.append(f"plugin {plugin_name} failed: {exc}")
+    _PLUGIN_DIAGNOSTICS.append(
+        {
+            "plugin": plugin_name,
+            "stage": stage,
+            "error_type": type(exc).__name__,
+            "error": str(exc),
+        }
+    )
+
+
 def load_plugins() -> None:
-    """Load third-party providers from the ``anynpu.providers`` entry points."""
+    """Load third-party providers from the ``anynpu.providers`` entry points.
+
+    Each plugin is isolated: import, factory and contract-validation failures
+    are recorded as diagnostics and never crash the registry or the runtime.
+    """
     global _LOADED_PLUGINS
     if _LOADED_PLUGINS:
         return
@@ -359,23 +417,58 @@ def load_plugins() -> None:
         selected = eps.select(group=ENTRY_POINT_GROUP) if hasattr(eps, "select") else eps.get(ENTRY_POINT_GROUP, [])
     except Exception as exc:  # pragma: no cover - depends on environment metadata
         _PLUGIN_ERRORS.append(f"could not read entry points: {exc}")
+        _PLUGIN_DIAGNOSTICS.append(
+            {"plugin": "<entry_points>", "stage": "discovery", "error_type": type(exc).__name__, "error": str(exc)}
+        )
         return
     for entry in selected:
+        name = str(getattr(entry, "name", "?"))
         try:
             loaded = entry.load()
+        except Exception as exc:  # pragma: no cover - depends on installed plugins
+            _record_plugin_error(name, exc, "import")
+            continue
+        try:
             objects = loaded() if callable(loaded) and not isinstance(loaded, ProviderSpec) else loaded
-            if isinstance(objects, ProviderSpec):
-                objects = [objects]
-            for spec in objects:
-                if isinstance(spec, ProviderSpec) and spec.id not in _REGISTRY:
-                    spec.builtin = False
-                    _REGISTRY[spec.id] = spec
-        except Exception as exc:  # pragma: no cover
-            _PLUGIN_ERRORS.append(f"plugin {getattr(entry, 'name', '?')} failed: {exc}")
+        except Exception as exc:  # pragma: no cover - depends on plugin factory
+            _record_plugin_error(name, exc, "factory")
+            continue
+        if isinstance(objects, ProviderSpec):
+            objects = [objects]
+        try:
+            iterator = list(objects)
+        except Exception as exc:
+            _record_plugin_error(name, exc, "iteration")
+            continue
+        for spec in iterator:
+            try:
+                _validate_provider_spec(spec)
+            except Exception as exc:
+                _record_plugin_error(name, exc, "contract")
+                continue
+            if spec.id not in _REGISTRY:
+                spec.builtin = False
+                _REGISTRY[spec.id] = spec
+            else:
+                _PLUGIN_ERRORS.append(
+                    f"plugin {name} skipped: provider id {spec.id!r} already registered"
+                )
+                _PLUGIN_DIAGNOSTICS.append(
+                    {
+                        "plugin": name,
+                        "stage": "duplicate",
+                        "error_type": "DuplicateProvider",
+                        "error": f"provider id {spec.id!r} already registered",
+                    }
+                )
 
 
 def plugin_errors() -> List[str]:
     return list(_PLUGIN_ERRORS)
+
+
+def plugin_diagnostics() -> List[Dict[str, str]]:
+    return [dict(item) for item in _PLUGIN_DIAGNOSTICS]
 
 
 def all_providers() -> List[ProviderSpec]:
