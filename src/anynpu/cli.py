@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import platform
 import sys
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Sequence
@@ -26,6 +27,11 @@ from .head_training import (
 )
 from .importer import import_model
 from .llm import RustLlmEngine, benchmark_generation, llm_info, load_hf_tokenizer
+from .torch_llm import (
+    TorchLlmEngine,
+    benchmark_torch_generation,
+    torch_llm_info,
+)
 from .lowram import load_lowram_plan, prepare_lowram
 from .models import BenchmarkResult
 from .prepare import prepare_model
@@ -1255,12 +1261,130 @@ def cmd_infer(args: argparse.Namespace) -> int:
     return 0
 
 
+def _resolve_llm_backend(requested: str, rust_info: Dict[str, Any]) -> str:
+    requested = (requested or "auto").strip().lower()
+    if requested in ("rust", "torch"):
+        return requested
+    torch_info = torch_llm_info()
+    if torch_info.get("available") and torch_info.get("cuda_available"):
+        return "torch"
+    machine = platform.machine().lower()
+    arm = machine.startswith("arm") or machine in ("aarch64", "arm64")
+    if rust_info.get("available") and arm:
+        return "rust"
+    if torch_info.get("available"):
+        return "torch"
+    if rust_info.get("available"):
+        return "rust"
+    return "torch"
+
+
+def _cmd_llm_torch(args: argparse.Namespace, action: str) -> int:
+    """Handle llm generate/bench using the PyTorch accelerator backend."""
+    model_dir = str(args.model)
+    local_only = Path(model_dir).expanduser().exists()
+    prompt_ids_text = getattr(args, "prompt_ids", None)
+    prompt: Any
+    if prompt_ids_text:
+        prompt = [
+            int(part.strip()) for part in prompt_ids_text.split(",") if part.strip()
+        ]
+        if not prompt:
+            raise ValueError("--prompt-ids is empty")
+    else:
+        prompt_text = getattr(args, "prompt", None)
+        if not prompt_text:
+            raise ValueError("Provide --prompt TEXT or --prompt-ids ID,ID,...")
+        prompt = str(prompt_text)
+    if action == "generate":
+        with TorchLlmEngine(
+            model_dir,
+            device=getattr(args, "device", "auto"),
+            dtype=getattr(args, "dtype", "auto"),
+            attn_implementation=getattr(args, "attn_implementation", "auto"),
+            local_files_only=local_only,
+            compile=bool(getattr(args, "compile", False)),
+        ) as engine:
+            tokens = engine.encode_prompt(prompt)
+            output = engine.generate_tokens(
+                tokens,
+                args.max_tokens,
+                temperature=args.temperature,
+                top_k=args.top_k or None,
+                top_p=args.top_p or None,
+                seed=args.seed,
+                repeat_penalty=getattr(args, "repeat_penalty", 1.0),
+            )
+            if engine.tokenizer is not None:
+                output["text"] = engine.decode_tokens(output["tokens"])
+            output["tokenizer"] = "hf" if engine.tokenizer is not None else "none"
+            output["engine"] = engine.stats()
+            if args.json:
+                print(json_dumps(output))
+            else:
+                print(f"text: {output.get('text', '')}")
+                print(f"tokens: {output.get('tokens')}")
+                print(
+                    f"finish={output.get('finish_reason')} prompt_tokens={output.get('prompt_tokens')} "
+                    f"generated_tokens={output.get('generated_tokens')} "
+                    f"prefill_ms={output.get('prefill_ms')} decode_ms={output.get('decode_ms')} "
+                    f"total_ms={output.get('total_ms')} tokenizer={output.get('tokenizer')} "
+                    f"backend=torch device={output.get('device')}"
+                )
+        return 0
+    report = benchmark_torch_generation(
+        model_dir,
+        prompt,
+        batch_sizes=getattr(args, "batch_sizes", "1"),
+        max_new_tokens=args.max_tokens,
+        runs=args.runs,
+        warmup=args.warmup,
+        device=getattr(args, "device", "auto"),
+        dtype=getattr(args, "dtype", "auto"),
+        attn_implementation=getattr(args, "attn_implementation", "auto"),
+        local_files_only=local_only,
+        compile=bool(getattr(args, "compile", False)),
+    )
+    payload = {
+        "model": model_dir,
+        "tokenizer": "hf" if report.get("stats", {}).get("tokenizer") == "hf" else "none",
+        **report,
+    }
+    if args.json:
+        print(json_dumps(payload))
+    else:
+        stats = report.get("stats", {})
+        print(
+            f"LLM bench (torch): {model_dir} | backend=torch device={stats.get('device')} "
+            f"dtype={stats.get('dtype')} attention={stats.get('attention')} "
+            f"max_tokens={args.max_tokens} runs={args.runs} warmup={args.warmup}"
+        )
+        for row in report.get("results", []):
+            util = (
+                f"gpu_util={row['gpu_utilization_avg_pct']}%/max={row['gpu_utilization_max_pct']}%"
+                if row.get("gpu_utilization_avg_pct") is not None
+                else "gpu_util=n/a"
+            )
+            print(
+                f"  batch={row['batch']}: median tokens/s={row['median_tokens_per_s']:.2f} "
+                f"best={row['best_tokens_per_s']:.2f} decode_ms={row['median_decode_ms']:.2f} {util}"
+            )
+        best = report.get("best")
+        if best:
+            print(
+                f"best: batch={best['batch']} median tokens/s={best['median_tokens_per_s']:.2f} "
+                f"best_run={best['best_tokens_per_s']:.2f} mode={report.get('mode')}"
+            )
+    return 0
+
+
 def cmd_llm(args: argparse.Namespace) -> int:
     action = getattr(args, "llm_command", None)
     info = llm_info()
+    torch_info = torch_llm_info()
     if action == "info":
         if args.json:
-            print(json_dumps(info))
+            print(json_dumps({**info, "torch_backend": torch_info}))
             return 0 if info.get("available") else 1
         print(f"Rust LLM runtime: {'available' if info.get('available') else 'unavailable'}")
         if info.get("error"):
@@ -1271,9 +1395,20 @@ def cmd_llm(args: argparse.Namespace) -> int:
             print(f"  {name}: {status}")
         if info.get("notes"):
             print(f"note: {info['notes']}")
+        torch_state = "available" if torch_info.get("available") else "unavailable"
+        if torch_info.get("cuda_available"):
+            torch_state += f" (CUDA: {torch_info.get('cuda_device', 'gpu')})"
+        elif torch_info.get("mps_available"):
+            torch_state += " (MPS)"
+        print(f"PyTorch accelerator LLM backend: {torch_state}")
+        if torch_info.get("error"):
+            print(f"torch backend error: {torch_info['error']}")
         return 0 if info.get("available") else 1
     if action not in ("generate", "bench"):
         raise ValueError("Use `anynpu llm info`, `anynpu llm generate MODEL ...` or `anynpu llm bench MODEL ...`.")
+    backend = _resolve_llm_backend(getattr(args, "backend", "auto"), info)
+    if backend == "torch":
+        return _cmd_llm_torch(args, action)
     if not info.get("available"):
         raise ValueError(f"Rust LLM runtime is unavailable: {info.get('error')}")
     if getattr(args, "quantize_q8", False) and getattr(args, "quantize_q4", False):
@@ -1816,6 +1951,35 @@ def build_parser() -> argparse.ArgumentParser:
         lp.add_argument("--chunked-prefill", type=int, default=128, help="Max prefill tokens per chunk.")
         lp.add_argument("--batch-tokens", type=int, default=256, help="Scheduler max tokens per step.")
         lp.add_argument("--max-seqs", type=int, default=8, help="Scheduler max concurrent sequences.")
+        lp.add_argument(
+            "--backend",
+            choices=("auto", "rust", "torch"),
+            default="auto",
+            help="LLM backend: auto (CUDA Torch when available, else Rust), "
+            "rust (CPU Rust engine), torch (PyTorch CUDA/MPS/CPU).",
+        )
+        lp.add_argument(
+            "--device",
+            default="auto",
+            help="Torch backend device: auto, cpu, cuda, cuda:0, mps (default: auto).",
+        )
+        lp.add_argument(
+            "--dtype",
+            choices=("auto", "float16", "bfloat16", "float32"),
+            default="auto",
+            help="Torch backend model dtype (default: auto -> float16 on CUDA/MPS).",
+        )
+        lp.add_argument(
+            "--attn-implementation",
+            choices=("auto", "sdpa", "eager", "flash_attention_2"),
+            default="auto",
+            help="Torch backend attention implementation (default: auto -> sdpa on CUDA).",
+        )
+        lp.add_argument(
+            "--compile",
+            action="store_true",
+            help="Torch backend: try torch.compile(reduce-overhead) (CUDA graphs; can be slow to warm up).",
+        )
         lp.add_argument("--json", action="store_true", help="Emit machine-readable JSON.")
 
     lg = llm_sub.add_parser("generate", help="Generate tokens/text from a local model directory.")
@@ -1827,6 +1991,11 @@ def build_parser() -> argparse.ArgumentParser:
     lb.add_argument("model", help="Local model directory (config.json + model.safetensors).")
     lb.add_argument("--runs", type=int, default=3, help="Measured runs (default: 3).")
     lb.add_argument("--warmup", type=int, default=1, help="Warmup runs (default: 1).")
+    lb.add_argument(
+        "--batch-sizes",
+        default="1",
+        help="Torch backend: comma-separated batch sizes to sweep (default: 1).",
+    )
     _add_llm_common(lb)
     lb.set_defaults(func=cmd_llm)
     p.set_defaults(func=cmd_llm)

@@ -69,6 +69,7 @@ from .training_engine import (
     save_policy,
 )
 from .tuning import benchmark_model, lookup_tuned_provider, tune_model
+from .torch_llm import TorchLlmEngine, benchmark_torch_generation, torch_llm_info
 from .universal import AutoModel
 
 __all__ = [
@@ -100,10 +101,12 @@ __all__ = [
     "TrainingPolicy",
     "TrainingTask",
     "TrialResult",
+    "TorchLlmEngine",
     "__version__",
     "autotune_training",
     "baseline_policy",
     "benchmark_model",
+    "benchmark_torch_generation",
     "capabilities_for_driver",
     "capabilities_report",
     "create_lowram_bundle",
@@ -125,5 +128,6 @@ __all__ = [
     "save_policy",
     "train_head",
     "train_linear_head",
+    "torch_llm_info",
     "tune_model",
 ]
