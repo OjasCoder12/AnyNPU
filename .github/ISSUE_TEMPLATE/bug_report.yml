@@ -1,0 +1,56 @@
+name: Bug report
+description: Report something that does not work as documented.
+title: "[Bug]: "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for helping improve AnyNPU. Please run `anynpu doctor --json` and include the relevant output (remove anything private).
+  - type: textarea
+    id: what-happened
+    attributes:
+      label: What happened?
+      description: Include the exact command/API call, expected result and actual result.
+      placeholder: |
+        Command:
+        anynpu run model.onnx --provider qnn
+
+        Expected:
+        Actual (error/traceback):
+    validations:
+      required: true
+  - type: textarea
+    id: doctor
+    attributes:
+      label: "`anynpu doctor --json --no-training` output"
+      description: Paste the JSON output. Redact anything you consider private.
+      render: json
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: AnyNPU version and install method
+      placeholder: "0.4.0, pip install anynpu[ort] / editable install / wheel"
+    validations:
+      required: true
+  - type: input
+    id: os
+    attributes:
+      label: OS, architecture and Python version
+      placeholder: "Windows 11 ARM64, Python 3.11 / macOS 15 arm64, Python 3.13 / Ubuntu 24.04 x64"
+    validations:
+      required: true
+  - type: textarea
+    id: model
+    attributes:
+      label: Model details
+      description: Format/framework, opset, static or dynamic shapes, quantized or float, how it was exported/imported.
+  - type: checkboxes
+    id: checks
+    attributes:
+      label: Checks
+      options:
+        - label: I searched existing issues and documentation (README, docs/PROVIDERS.md, docs/UNIVERSAL.md).
+        - label: I removed secrets and private data from logs and model names.
