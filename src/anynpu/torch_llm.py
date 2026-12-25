@@ -13,6 +13,7 @@ features honestly, and the Torch backend is reported separately.
 
 from __future__ import annotations
 
+import inspect
 import os
 import statistics
 import subprocess
@@ -247,6 +248,7 @@ class TorchLlmEngine:
         config = getattr(self.model, "config", None)
         if config is not None:
             config.use_cache = True
+        self._cache_kwarg = self._detect_cache_kwarg()
         self.attention = str(getattr(config, "_attn_implementation", "unknown"))
         self.compiled = False
         self.compile_error: Optional[str] = None
@@ -358,6 +360,27 @@ class TorchLlmEngine:
         elif self.device.type == "mps" and hasattr(self.torch, "mps"):
             self.torch.mps.synchronize()
 
+    def _detect_cache_kwarg(self) -> str:
+        try:
+            parameters = inspect.signature(self.model.forward).parameters
+        except Exception:
+            return "past_key_values"
+        if "cache" in parameters:
+            return "cache"
+        version = str(getattr(self.transformers, "__version__", "0"))
+        try:
+            major = int(version.split(".", 1)[0])
+        except ValueError:
+            major = 0
+        return "cache" if major >= 5 else "past_key_values"
+
+    def _forward_step(self, input_ids: Any, past: Any) -> Any:
+        return self.model(
+            input_ids=input_ids,
+            use_cache=True,
+            **{self._cache_kwarg: past},
+        )
+
     def _decode_once(self, input_ids: Any, max_new_tokens: int) -> float:
         """Time decode-only steps after prefill; returns milliseconds."""
         torch = self.torch
@@ -375,11 +398,7 @@ class TorchLlmEngine:
                 self._synchronize()
                 started = time.perf_counter()
             for _ in range(max_new_tokens):
-                output = self.model(
-                    input_ids=next_token,
-                    past_key_values=past,
-                    use_cache=True,
-                )
+                output = self._forward_step(next_token, past)
                 past = output.past_key_values
                 next_token = output.logits[:, -1, :].argmax(dim=-1, keepdim=True)
             if cuda:
@@ -465,11 +484,7 @@ class TorchLlmEngine:
                 history.append(token_id)
                 if step + 1 >= int(max_new_tokens):
                     break
-                output = self.model(
-                    input_ids=next_token,
-                    past_key_values=past,
-                    use_cache=True,
-                )
+                output = self._forward_step(next_token, past)
                 past = output.past_key_values
                 logits = output.logits[:, -1, :]
             self._synchronize()

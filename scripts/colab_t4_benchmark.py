@@ -245,14 +245,14 @@ def main() -> int:
     parser.add_argument("--cpu-runs", type=int, default=5)
     parser.add_argument("--cpu-warmup", type=int, default=2)
     parser.add_argument("--cpu-max-tokens", type=int, default=32)
-    parser.add_argument("--gpu-batches", default="1,8,32,64,128,256,512,1024")
+    parser.add_argument("--gpu-batches", default="1,8,32,64,128,256,512,1024,1536")
     parser.add_argument("--gpu-runs", type=int, default=3)
     parser.add_argument("--gpu-warmup", type=int, default=2)
-    parser.add_argument("--gpu-max-tokens", type=int, default=64)
+    parser.add_argument("--gpu-max-tokens", type=int, default=32)
     parser.add_argument(
         "--gpu-dtype",
-        choices=("float16", "bfloat16", "float32"),
-        default="float16",
+        choices=("auto", "float16", "bfloat16", "float32"),
+        default="auto",
     )
     parser.add_argument(
         "--gpu-attn-implementation",
