@@ -96,28 +96,35 @@ statistics layer; LLM CPU improvements are measured separately below.
 A real comparison was run between Ollama and the AnyNPU Rust LLM runtime on the
 same 135M Llama-architecture model and prompt (`Hello`, raw token id 19556,
 greedy, `repeat_penalty=1.1`, 32 generated tokens for AnyNPU; Ollama stops at
-EOS after 7 tokens, so decode-only tokens/s is compared). Requests were
-interleaved cycle by cycle under the same system load:
+EOS after 7 tokens, so decode-only tokens/s is compared). The public run used
+30 pairwise cycles with request order alternating each cycle under shared
+system load (~5–6):
 
-| Runtime | Weights / traffic | Median tok/s | Best tok/s | Notes |
-|---|---|---|---|---|
-| Ollama `smollm:135m` Q4_0 (llama.cpp, 4 threads) | 85.8 MiB GGUF, ~190 MiB buffers | 350.4 | 426.6 | CPU-only (`--device none`; Metal fails in this VM) |
-| AnyNPU Q4 block-64 (default 3 threads) | 189.0 MB reported (≈76 MB read/token) | **393.2** | **475.2** | 32 tokens/request; +12% in this run |
-| AnyNPU Q8 block-64 (3 threads) | 256.3 MB reported (≈143 MB read/token) | ~289 | ~300 | coherent quality mode |
-| AnyNPU F32 (3 threads) | 538.1 MB | ~29–46 | — | exact reference; memory-bound |
+| Runtime | Weights / traffic | Aggregate mean tok/s | Marginal median tok/s | Best tok/s | Notes |
+|---|---|---|---|---|---|
+| Ollama `smollm:135m` Q4_0 (llama.cpp, 4 threads) | 85.8 MiB GGUF, ~190 MiB buffers | 396.2 | 413.5 | 490.6 | CPU-only (`--device none`; Metal fails in this VM) |
+| AnyNPU Q4 block-64 (default 3 threads) | 189.0 MB reported (≈76 MB read/token) | **441.5** | **473.7** | **551.3** | +11.5% aggregate, +12.3% paired median; 22/30 paired wins |
+| AnyNPU Q8 block-64 (3 threads) | 256.3 MB reported (≈143 MB read/token) | — | ~240–300 | ~300 | coherent quality mode |
+| AnyNPU F32 (3 threads) | 538.1 MB | — | ~29–46 | — | exact reference; memory-bound |
 
-Load sensitivity: on the same machine at load average ~3.3 AnyNPU Q4 measured
-458.8 vs Ollama 416.2 tok/s (+10%); under heavy background load (~7) it
-measured 358.8 vs Ollama 398.7 tok/s (-10%). Treat this as parity-to-slightly
-faster under moderate load, not a guaranteed win; single-thread AnyNPU Q4 was
-~242 tok/s (previous scalar F32 engine was 6.57 tok/s). Q4 is a lossy format:
-with plain greedy sampling on SmolLM-135M it degenerates into repetition; with
-repeat penalty 1.1 it is coherent. Q8 is the quality-preserving reduced-memory
-mode.
+Raw cycles, configuration and reproduction commands are in
+[`benchmarks/README.md`](../benchmarks/README.md) and
+[`benchmarks/smollm-135m-m1-cpu.json`](../benchmarks/smollm-135m-m1-cpu.json).
+Load sensitivity: the machine is shared; per-cycle paired ratios ranged from
+0.649 to 1.876. A smaller 7-cycle run under different load measured +3.5%
+median, and an earlier heavy-load run measured about −10%. Treat this as
+~10–12% faster under the measured moderate-load conditions, with
+parity-to-slower possible under heavy contention — not a guaranteed win. Q4 is
+a lossy format: with plain greedy sampling on SmolLM-135M it degenerates into
+repetition; with repeat penalty 1.1 it is coherent. Q8 is the
+quality-preserving reduced-memory mode.
 
 Environment notes: Ollama 0.32.3 runs CPU-only because Metal command-queue
 initialization fails in this VM; llama.cpp uses 4 threads, Accelerate BLAS,
-graph reuse and Q4_0 weights. AnyNPU uses a NEON SDOT Q4/Q8 block-64 engine,
+graph reuse and Q4_0 weights. AnyNPU uses a NEON SDOT Q4/Q8 block-64 engine
+with NEON activation quantization and RMSNorm, group-3 fused attention,
 fused QKV/gate-up projections, cached RoPE tables, vectorized SiLU/softmax and
-a persistent worker pool. Full methodology, samples and caveats are in
+a persistent worker pool; controlled single-thread CPU-time checks on 128
+tokens showed about a 5% reduction from the further optimization. Full
+methodology, samples and caveats are in
 [LLM_RUNTIME.md](LLM_RUNTIME.md).

@@ -169,7 +169,7 @@ core section), `__init__.py` (exports; version kept `0.5.0`).
 | Training capability probe, separate declarations, LoRA/QLoRA | `IMPLEMENTED AND VERIFIED` on CPU | GPU/NPU training validation pending |
 | Rust core workspace (all 12 crates) + C ABI + `anynpu-rs` CLI | `IMPLEMENTED AND VERIFIED` | std-only, panic isolation, 81 tests |
 | Paged KV cache, prefix caching, continuous batching, chunked prefill, streaming/cancel, sampling, repeat penalty | `IMPLEMENTED AND VERIFIED` | Rust tests + SmolLM-135M CPU run |
-| LLM Llama/Mistral/Qwen2/SmolLM CPU execution, optimized Q4/Q8 block-64 kernels, NEON SDOT, fused projections, cached RoPE, vectorized SiLU/softmax, multithreaded worker pool | `IMPLEMENTED AND VERIFIED` on Apple M1 CPU | Rust tests + real SmolLM-135M runs; Q4 single-thread ~242 tok/s, default 3 threads ~393–462 tok/s (matches/slightly exceeds basic Ollama CPU decode under moderate load); heavy load varies |
+| LLM Llama/Mistral/Qwen2/SmolLM CPU execution, optimized Q4/Q8 block-64 kernels, NEON SDOT, NEON activation quantization/RMSNorm, group-3 fused attention, fused projections, cached RoPE, vectorized SiLU/softmax, multithreaded worker pool | `IMPLEMENTED AND VERIFIED` on Apple M1 CPU | Rust tests + real SmolLM-135M runs; public 30-cycle benchmark 441.5 vs basic Ollama CPU 396.2 tok/s aggregate mean (+11.5%, +12.3% paired median, 22/30 wins); shared-machine load varies results |
 | Q4 quantized quality for tiny models (no repeat penalty) | `PARTIALLY IMPLEMENTED` | Q4 block-64 changes SmolLM-135M greedy output and degenerates without repeat penalty; coherent with `--repeat-penalty 1.1`; Q8 preserves coherent output |
 | HF BPE tokenizer in Rust | `PARTIALLY IMPLEMENTED` | Loaded through Python `transformers` adapter |
 | Batched/prefill optimized LLM kernels | `PARTIALLY IMPLEMENTED` | Parallel row×seq GEMV; prefill still token-by-token, no tiled batched GEMM |
@@ -285,7 +285,7 @@ The full matrix with per-provider validation evidence is in
 | PyTorch GPU/NPU training | `IMPLEMENTED, HARDWARE VALIDATION PENDING` | Contract/device-profile tests only here |
 | NPU full backpropagation via ORT EPs | `NOT IMPLEMENTED` | EPs are inference adapters; feature extraction only |
 | Rust `CpuBackend` | `IMPLEMENTED AND VERIFIED` (inference only) | 81 Rust tests, self-test |
-| Rust LLM engine on CPU | `IMPLEMENTED AND VERIFIED` | SmolLM-135M F32/Q8/Q4 runs on CPU; optimized Q4 ~242 tok/s single-thread, ~393–462 tok/s default threads; matches/slightly exceeds basic Ollama CPU decode under moderate load |
+| Rust LLM engine on CPU | `IMPLEMENTED AND VERIFIED` | SmolLM-135M F32/Q8/Q4 runs on CPU; public 30-cycle benchmark 441.5 vs basic Ollama CPU 396.2 tok/s aggregate mean (+11.5%, +12.3% paired median, 22/30 wins); shared-machine load varies |
 | LLM FlashAttention / GPU / NPU offload / native BPE / GPT-2 | `NOT IMPLEMENTED` / `PARTIALLY IMPLEMENTED` | Reported honestly by `anynpu llm info` |
 
 ---
@@ -338,33 +338,39 @@ Measured on the same machine (Apple M1, 8 GB, CPU only — Metal init failed in
 this VM, so Ollama was run with `OLLAMA_ARG_DEVICE=none` /
 `OLLAMA_LLM_LIBRARY=cpu`, 4 threads, Q4_0 weights). Prompt `Hello` (token id
 19556), greedy, repeat penalty 1.1, AnyNPU 32 tokens/request, Ollama stops at
-EOS after 7 tokens; decode-only tokens/s compared with requests interleaved
-cycle by cycle. Full method, load sensitivity and caveats in
-[`docs/LLM_RUNTIME.md`](LLM_RUNTIME.md) and
+EOS after 7 tokens; decode-only tokens/s compared in 30 pairwise cycles with
+request order alternating each cycle under shared system load (~5–6). Raw
+data: [`benchmarks/smollm-135m-m1-cpu.json`](../benchmarks/smollm-135m-m1-cpu.json);
+summary: [`benchmarks/README.md`](../benchmarks/README.md); full method and
+caveats in [`docs/LLM_RUNTIME.md`](LLM_RUNTIME.md) and
 [`docs/BENCHMARKING.md`](BENCHMARKING.md).
 
-| Runtime | Weights / traffic | Median tok/s | Best tok/s | Notes |
-|---|---|---|---|---|
-| Ollama 0.32.3 `smollm:135m` (llama.cpp Q4_0, Accelerate BLAS, 4 threads) | 85.8 MiB GGUF; ~190 MiB runtime buffers | 350.4 | 426.6 | Final alternating run, load average ~4.1 |
-| AnyNPU Rust LLM Q4 block-64 (default 3 threads) | 189.0 MB reported (≈76 MB read/token) | **393.2** | **475.2** | Same run; +12% median/best |
-| AnyNPU Rust LLM Q8 block-64 (3 threads) | 256.3 MB reported (≈143 MB read/token) | ~289 | ~300 | Coherent quality mode |
-| AnyNPU Rust LLM F32 (3 threads) | 538.1 MB | ~29–46 | — | Exact reference; memory-bound |
+| Runtime | Weights / traffic | Aggregate mean tok/s | Marginal median tok/s | Best tok/s | Notes |
+|---|---|---|---|---|---|
+| Ollama 0.32.3 `smollm:135m` (llama.cpp Q4_0, Accelerate BLAS, 4 threads) | 85.8 MiB GGUF; ~190 MiB runtime buffers | 396.2 | 413.5 | 490.6 | CPU-only |
+| AnyNPU Rust LLM Q4 block-64 (default 3 threads) | 189.0 MB reported (≈76 MB read/token) | **441.5** | **473.7** | **551.3** | +11.5% aggregate, +12.3% paired median; 22/30 paired wins |
+| AnyNPU Rust LLM Q8 block-64 (3 threads) | 256.3 MB reported (≈143 MB read/token) | — | ~240–300 | ~300 | Coherent quality mode |
+| AnyNPU Rust LLM F32 (3 threads) | 538.1 MB | — | ~29–46 | — | Exact reference; memory-bound |
 
 Before/after within AnyNPU: the previous scalar F32 engine measured 6.57 tok/s
 (10 tokens in 1522 ms); after NEON SDOT Q4/Q8 block-64 kernels, bias-corrected
 4-row Q4 decode, fused QKV/gate-up projections, cached RoPE tables, vectorized
-SiLU/softmax and a persistent worker pool, single-thread Q4 reaches ~242 tok/s
-(~37× faster) and the default 3-thread Q4 mode reaches ~393–462 tok/s at 32
-tokens (~60–70× faster; 128-token decode ~334 tok/s as attention grows).
+SiLU/softmax and a persistent worker pool, Q4 reached the hundreds of tok/s.
+The further optimization added NEON activation quantization, NEON RMSNorm,
+group-3 fused attention helpers with KV blocks walked once per layer, and
+in-place query/key slices; controlled single-thread CPU-time measurements on
+128 tokens showed about a 5% reduction versus the previous optimized build.
 Previous F32/Q8 scalar results (6.57 / 5.55 tok/s) are superseded.
 
-Conclusion: **AnyNPU Q4 now matches or slightly exceeds basic Ollama/llama.cpp
-CPU decode under moderate system load (+10–12% median/best in our alternating
-runs), while trailing by ~10% under heavy background load (load average ~7).**
-It is no longer 60× slower. Q4 is lossy on this tiny model: with plain greedy
-sampling it degenerates into repetition; repeat penalty 1.1 produces coherent
-text. Q8 is the quality-preserving reduced-memory mode. GPU/Metal was not
-measurable in this VM; both runtimes were CPU-only.
+Conclusion: **AnyNPU Q4 measured ~10–12% faster than basic Ollama/llama.cpp CPU
+decode in the public 30-cycle benchmark (+11.5% aggregate, +12.3% paired
+median, 22/30 wins), with parity-to-slower possible under heavy background
+contention** (per-cycle paired ratios ranged 0.649–1.876; a smaller 7-cycle run
+measured +3.5%, an earlier heavy-load run about −10%). It is no longer 60×
+slower. Q4 is lossy on this tiny model: with plain greedy sampling it
+degenerates into repetition; repeat penalty 1.1 produces coherent text. Q8 is
+the quality-preserving reduced-memory mode. GPU/Metal was not measurable in
+this VM; both runtimes were CPU-only.
 
 ### 7.3 What is not claimed
 
@@ -385,10 +391,11 @@ measurable in this VM; both runtimes were CPU-only.
 ## 8. Known limitations
 
 1. **Rust LLM engine is an optimized CPU implementation, not an accelerator
-   backend.** It now uses NEON SDOT Q4/Q8 block-64 kernels, fused projections,
-   cached RoPE, vectorized activations and a persistent worker pool (Q4
-   single-thread ~242 tok/s; default 3 threads ~393–462 tok/s on SmolLM-135M
-   CPU, parity-to-slightly-faster vs basic Ollama under moderate load), but
+   backend.** It now uses NEON SDOT Q4/Q8 block-64 kernels, NEON activation
+   quantization/RMSNorm, group-3 fused attention, fused projections, cached
+   RoPE, vectorized activations and a persistent worker pool (public 30-cycle
+   benchmark: 441.5 vs basic Ollama CPU 396.2 tok/s aggregate mean, +11.5% /
+   +12.3% paired median, 22/30 wins; shared load varies results), but
    still has no FlashAttention, GPU/NPU offload or device-resident weight
    management, and prefill runs token-by-token. Q4 is lossy: on SmolLM-135M
    greedy decoding degenerates without repeat penalty; Q8/F32 are the quality

@@ -25,6 +25,144 @@ use std::path::Path;
 const FAST_LINEAR_MIN_IN_DIM: usize = 64;
 
 #[inline]
+fn dot3_f32(q0: &[f32], q1: &[f32], q2: &[f32], k: &[f32]) -> (f32, f32, f32) {
+    debug_assert_eq!(q0.len(), k.len());
+    debug_assert_eq!(q1.len(), k.len());
+    debug_assert_eq!(q2.len(), k.len());
+    #[cfg(target_arch = "aarch64")]
+    {
+        return unsafe {
+            dot3_f32_neon(
+                q0.as_ptr(),
+                q1.as_ptr(),
+                q2.as_ptr(),
+                k.as_ptr(),
+                k.len(),
+            )
+        };
+    }
+    #[cfg(not(target_arch = "aarch64"))]
+    {
+        (dot_f32(q0, k), dot_f32(q1, k), dot_f32(q2, k))
+    }
+}
+
+#[cfg(target_arch = "aarch64")]
+#[inline]
+unsafe fn dot3_f32_neon(
+    q0: *const f32,
+    q1: *const f32,
+    q2: *const f32,
+    k: *const f32,
+    len: usize,
+) -> (f32, f32, f32) {
+    use std::arch::aarch64::*;
+    let mut a0 = vdupq_n_f32(0.0);
+    let mut b0 = vdupq_n_f32(0.0);
+    let mut a1 = vdupq_n_f32(0.0);
+    let mut b1 = vdupq_n_f32(0.0);
+    let mut a2 = vdupq_n_f32(0.0);
+    let mut b2 = vdupq_n_f32(0.0);
+    let mut index = 0usize;
+    while index + 8 <= len {
+        let k0 = vld1q_f32(k.add(index));
+        let k1 = vld1q_f32(k.add(index + 4));
+        a0 = vfmaq_f32(a0, vld1q_f32(q0.add(index)), k0);
+        b0 = vfmaq_f32(b0, vld1q_f32(q0.add(index + 4)), k1);
+        a1 = vfmaq_f32(a1, vld1q_f32(q1.add(index)), k0);
+        b1 = vfmaq_f32(b1, vld1q_f32(q1.add(index + 4)), k1);
+        a2 = vfmaq_f32(a2, vld1q_f32(q2.add(index)), k0);
+        b2 = vfmaq_f32(b2, vld1q_f32(q2.add(index + 4)), k1);
+        index += 8;
+    }
+    let mut s0 = vaddvq_f32(vaddq_f32(a0, b0));
+    let mut s1 = vaddvq_f32(vaddq_f32(a1, b1));
+    let mut s2 = vaddvq_f32(vaddq_f32(a2, b2));
+    while index < len {
+        let kv = *k.add(index);
+        s0 += *q0.add(index) * kv;
+        s1 += *q1.add(index) * kv;
+        s2 += *q2.add(index) * kv;
+        index += 1;
+    }
+    (s0, s1, s2)
+}
+
+#[inline]
+fn axpy3_f32(
+    a0: &mut [f32],
+    a1: &mut [f32],
+    a2: &mut [f32],
+    v: &[f32],
+    w0: f32,
+    w1: f32,
+    w2: f32,
+) {
+    debug_assert_eq!(a0.len(), v.len());
+    debug_assert_eq!(a1.len(), v.len());
+    debug_assert_eq!(a2.len(), v.len());
+    #[cfg(target_arch = "aarch64")]
+    {
+        unsafe {
+            axpy3_f32_neon(
+                a0.as_mut_ptr(),
+                a1.as_mut_ptr(),
+                a2.as_mut_ptr(),
+                v.as_ptr(),
+                w0,
+                w1,
+                w2,
+                v.len(),
+            );
+        }
+        return;
+    }
+    #[cfg(not(target_arch = "aarch64"))]
+    for i in 0..v.len() {
+        let value = v[i];
+        a0[i] += w0 * value;
+        a1[i] += w1 * value;
+        a2[i] += w2 * value;
+    }
+}
+
+#[cfg(target_arch = "aarch64")]
+#[inline]
+unsafe fn axpy3_f32_neon(
+    a0: *mut f32,
+    a1: *mut f32,
+    a2: *mut f32,
+    v: *const f32,
+    w0: f32,
+    w1: f32,
+    w2: f32,
+    len: usize,
+) {
+    use std::arch::aarch64::*;
+    let w0v = vdupq_n_f32(w0);
+    let w1v = vdupq_n_f32(w1);
+    let w2v = vdupq_n_f32(w2);
+    let mut index = 0usize;
+    while index + 4 <= len {
+        let vv = vld1q_f32(v.add(index));
+        let x0 = vld1q_f32(a0.add(index));
+        let x1 = vld1q_f32(a1.add(index));
+        let x2 = vld1q_f32(a2.add(index));
+        vst1q_f32(a0.add(index), vfmaq_f32(x0, w0v, vv));
+        vst1q_f32(a1.add(index), vfmaq_f32(x1, w1v, vv));
+        vst1q_f32(a2.add(index), vfmaq_f32(x2, w2v, vv));
+        index += 4;
+    }
+    while index < len {
+        let value = *v.add(index);
+        *a0.add(index) += w0 * value;
+        *a1.add(index) += w1 * value;
+        *a2.add(index) += w2 * value;
+        index += 1;
+    }
+}
+
+#[inline]
 fn dot_f32(a: &[f32], b: &[f32]) -> f32 {
     debug_assert_eq!(a.len(), b.len());
     #[cfg(target_arch = "aarch64")]
@@ -615,14 +753,13 @@ impl LlamaModel {
             let mut x = self.token_embedding(*token)?;
             for (layer_index, layer) in self.layers.iter().enumerate() {
                 let normed = layer.input_norm.forward(&x, hidden, eps)?;
-                let qkv = layer.qkv_proj.forward(&normed, 1, threads)?;
-                let mut q = qkv[..hidden].to_vec();
-                let mut k = qkv[hidden..hidden + kv_dim].to_vec();
-                let v = &qkv[hidden + kv_dim..hidden + 2 * kv_dim];
+                let mut qkv = layer.qkv_proj.forward(&normed, 1, threads)?;
+                let (q_part, rest) = qkv.split_at_mut(hidden);
+                let (k_part, v_part) = rest.split_at_mut(kv_dim);
                 for head in 0..num_heads {
                     let start = head * head_dim;
                     rope_apply_table(
-                        &mut q[start..start + head_dim],
+                        &mut q_part[start..start + head_dim],
                         &rope_cos,
                         &rope_sin,
                     );
@@ -630,75 +767,115 @@ impl LlamaModel {
                 for head in 0..num_kv_heads {
                     let start = head * head_dim;
                     rope_apply_table(
-                        &mut k[start..start + head_dim],
+                        &mut k_part[start..start + head_dim],
                         &rope_cos,
                         &rope_sin,
                     );
                 }
-                if k.len() != kv_dim || v.len() != kv_dim {
+                if k_part.len() != kv_dim || v_part.len() != kv_dim {
                     return Err(Error::Execution(format!(
                         "K/V projection produced {} / {} dims, expected {kv_dim}",
-                        k.len(),
-                        v.len()
+                        k_part.len(),
+                        v_part.len()
                     )));
                 }
-                kv.write_kv_at(sequence_id, layer_index, position, &k, v)?;
+                kv.write_kv_at(sequence_id, layer_index, position, k_part, v_part)?;
+                let q: &[f32] = q_part;
 
-                // Attention: grouped query heads share each KV head. Scores
-                // and value accumulation iterate physical KV blocks directly
-                // instead of doing a hash lookup per head and position.
+                // Attention: grouped query heads share each KV head. K and V
+                // passes walk physical KV blocks once per layer/position and
+                // process all query heads (specialized three-head NEON helpers
+                // for GQA group=3 models such as SmolLM/Llama) instead of
+                // repeating block lookups per KV head.
                 attention.fill(0.0);
                 let positions = position + 1;
                 scores.clear();
-                scores.resize(group * positions, 0.0);
-                for kv_head in 0..num_kv_heads {
-                    let kv_start = kv_head * head_dim;
-                    let mut pos_base = 0usize;
-                    for &block_id in &block_table {
-                        if pos_base >= positions {
-                            break;
-                        }
-                        let (k_block, _) = kv.layer_block_slices(block_id, layer_index)?;
-                        let count = block_size.min(positions - pos_base);
-                        for slot in 0..count {
-                            let k_vec = &k_block
-                                [slot * kv_dim + kv_start..slot * kv_dim + kv_start + head_dim];
-                            let pos = pos_base + slot;
-                            for g in 0..group {
-                                let q_head = kv_head * group + g;
-                                let q_vec = &q[q_head * head_dim..(q_head + 1) * head_dim];
-                                scores[g * positions + pos] = dot_f32(q_vec, k_vec) * scale;
+                scores.resize(num_heads * positions, 0.0);
+                let mut pos_base = 0usize;
+                for &block_id in &block_table {
+                    if pos_base >= positions {
+                        break;
+                    }
+                    let (k_block, _) = kv.layer_block_slices(block_id, layer_index)?;
+                    let count = block_size.min(positions - pos_base);
+                    for slot in 0..count {
+                        let pos = pos_base + slot;
+                        let k_all = &k_block[slot * kv_dim..slot * kv_dim + kv_dim];
+                        for kv_head in 0..num_kv_heads {
+                            let kv_start = kv_head * head_dim;
+                            let k_vec = &k_all[kv_start..kv_start + head_dim];
+                            let first_head = kv_head * group;
+                            if group == 3 {
+                                let q0 = first_head * head_dim;
+                                let q1 = (first_head + 1) * head_dim;
+                                let q2 = (first_head + 2) * head_dim;
+                                let (d0, d1, d2) = dot3_f32(
+                                    &q[q0..q0 + head_dim],
+                                    &q[q1..q1 + head_dim],
+                                    &q[q2..q2 + head_dim],
+                                    k_vec,
+                                );
+                                scores[first_head * positions + pos] = d0 * scale;
+                                scores[(first_head + 1) * positions + pos] = d1 * scale;
+                                scores[(first_head + 2) * positions + pos] = d2 * scale;
+                            } else {
+                                for g in 0..group {
+                                    let q_head = first_head + g;
+                                    let q_vec = &q[q_head * head_dim..(q_head + 1) * head_dim];
+                                    scores[q_head * positions + pos] =
+                                        dot_f32(q_vec, k_vec) * scale;
+                                }
                             }
                         }
-                        pos_base += count;
                     }
-                    for g in 0..group {
-                        softmax_in_place(&mut scores[g * positions..(g + 1) * positions]);
+                    pos_base += count;
+                }
+                for head in 0..num_heads {
+                    softmax_in_place(&mut scores[head * positions..(head + 1) * positions]);
+                }
+                let mut pos_base = 0usize;
+                for &block_id in &block_table {
+                    if pos_base >= positions {
+                        break;
                     }
-                    let mut pos_base = 0usize;
-                    for &block_id in &block_table {
-                        if pos_base >= positions {
-                            break;
-                        }
-                        let (_, v_block) = kv.layer_block_slices(block_id, layer_index)?;
-                        let count = block_size.min(positions - pos_base);
-                        for slot in 0..count {
-                            let v_vec = &v_block
-                                [slot * kv_dim + kv_start..slot * kv_dim + kv_start + head_dim];
-                            let pos = pos_base + slot;
-                            for g in 0..group {
-                                let weight = scores[g * positions + pos];
-                                if weight == 0.0 {
+                    let (_, v_block) = kv.layer_block_slices(block_id, layer_index)?;
+                    let count = block_size.min(positions - pos_base);
+                    for slot in 0..count {
+                        let pos = pos_base + slot;
+                        let v_all = &v_block[slot * kv_dim..slot * kv_dim + kv_dim];
+                        for kv_head in 0..num_kv_heads {
+                            let kv_start = kv_head * head_dim;
+                            let v_vec = &v_all[kv_start..kv_start + head_dim];
+                            let first_head = kv_head * group;
+                            if group == 3 {
+                                let w0 = scores[first_head * positions + pos];
+                                let w1 = scores[(first_head + 1) * positions + pos];
+                                let w2 = scores[(first_head + 2) * positions + pos];
+                                if w0 == 0.0 && w1 == 0.0 && w2 == 0.0 {
                                     continue;
                                 }
-                                let q_head = kv_head * group + g;
-                                let out_head =
-                                    &mut attention[q_head * head_dim..(q_head + 1) * head_dim];
-                                axpy_f32(out_head, v_vec, weight);
+                                let base = first_head * head_dim;
+                                let (prefix, rest) =
+                                    attention.split_at_mut(base + head_dim);
+                                let head0 = &mut prefix[base..base + head_dim];
+                                let (head1, tail) = rest.split_at_mut(head_dim);
+                                let head2 = &mut tail[..head_dim];
+                                axpy3_f32(head0, head1, head2, v_vec, w0, w1, w2);
+                            } else {
+                                for g in 0..group {
+                                    let weight = scores[(first_head + g) * positions + pos];
+                                    if weight == 0.0 {
+                                        continue;
+                                    }
+                                    let q_head = first_head + g;
+                                    let out_head = &mut attention
+                                        [q_head * head_dim..(q_head + 1) * head_dim];
+                                    axpy_f32(out_head, v_vec, weight);
+                                }
                             }
                         }
-                        pos_base += count;
                     }
+                    pos_base += count;
                 }
                 let projected = layer.o_proj.forward(&attention, 1, threads)?;
                 for i in 0..hidden {

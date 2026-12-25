@@ -339,6 +339,13 @@ pub fn rmsnorm(x: &[f32], seq: usize, dim: usize, weight: &[f32], eps: f32) -> R
         return Err(Error::InvalidArgument("rmsnorm eps must be positive".into()));
     }
     let mut out = vec![0.0f32; x.len()];
+    #[cfg(target_arch = "aarch64")]
+    if dim >= 16 && dim % 4 == 0 {
+        unsafe {
+            rmsnorm_neon(x, seq, dim, weight, eps, &mut out);
+        }
+        return Ok(out);
+    }
     for t in 0..seq {
         let row = &x[t * dim..(t + 1) * dim];
         let mean_square = row.iter().map(|v| v * v).sum::<f32>() / dim as f32;
@@ -348,6 +355,56 @@ pub fn rmsnorm(x: &[f32], seq: usize, dim: usize, weight: &[f32], eps: f32) -> R
         }
     }
     Ok(out)
+}
+
+#[cfg(target_arch = "aarch64")]
+#[target_feature(enable = "neon")]
+unsafe fn rmsnorm_neon(
+    x: &[f32],
+    seq: usize,
+    dim: usize,
+    weight: &[f32],
+    eps: f32,
+    out: &mut [f32],
+) {
+    use std::arch::aarch64::*;
+    let weight_ptr = weight.as_ptr();
+    let x_ptr = x.as_ptr();
+    let out_ptr = out.as_mut_ptr();
+    for t in 0..seq {
+        let row = x_ptr.add(t * dim);
+        let dst = out_ptr.add(t * dim);
+        let mut acc0 = vdupq_n_f32(0.0);
+        let mut acc1 = vdupq_n_f32(0.0);
+        let mut index = 0usize;
+        while index + 8 <= dim {
+            let v0 = vld1q_f32(row.add(index));
+            let v1 = vld1q_f32(row.add(index + 4));
+            acc0 = vfmaq_f32(acc0, v0, v0);
+            acc1 = vfmaq_f32(acc1, v1, v1);
+            index += 8;
+        }
+        let mut sum_sq = vaddvq_f32(vaddq_f32(acc0, acc1));
+        while index < dim {
+            let value = *row.add(index);
+            sum_sq += value * value;
+            index += 1;
+        }
+        let inv = 1.0 / ((sum_sq / dim as f32) + eps).sqrt();
+        let inv_vec = vdupq_n_f32(inv);
+        let mut i = 0usize;
+        while i + 4 <= dim {
+            let values = vld1q_f32(row.add(i));
+            let weights = vld1q_f32(weight_ptr.add(i));
+            let scaled = vmulq_f32(vmulq_f32(values, weights), inv_vec);
+            vst1q_f32(dst.add(i), scaled);
+            i += 4;
+        }
+        while i < dim {
+            *dst.add(i) = *row.add(i) * *weight_ptr.add(i) * inv;
+            i += 1;
+        }
+    }
 }
 
 pub fn silu_in_place(values: &mut [f32]) {

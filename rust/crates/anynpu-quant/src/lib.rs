@@ -371,6 +371,7 @@ fn quantize_activations(
     seq: usize,
     cols: usize,
     block_size: usize,
+    compute_corrections: bool,
 ) -> Result<QuantizedActivations> {
     if x.len() != seq * cols {
         return Err(Error::InvalidArgument(format!(
@@ -382,25 +383,49 @@ fn quantize_activations(
     let padded = blocks_per_row * block_size;
     let mut data = vec![0i8; seq * padded];
     let mut scales = vec![1.0f32; seq * blocks_per_row];
-    let mut corrections = vec![0i32; seq * blocks_per_row * 4];
+    let mut corrections = if compute_corrections {
+        vec![0i32; seq * blocks_per_row * 4]
+    } else {
+        Vec::new()
+    };
     for t in 0..seq {
         let source = &x[t * cols..(t + 1) * cols];
         for block_index in 0..blocks_per_row {
             let base = block_index * block_size;
             let end = (base + block_size).min(cols);
             let slice = &source[base..end.max(base)];
+            let dest = (t * blocks_per_row + block_index) * block_size;
+            let correction_index = (t * blocks_per_row + block_index) * 4;
+            #[cfg(target_arch = "aarch64")]
+            if block_size == 64 && slice.len() == 64 {
+                let (scale, sum) = unsafe {
+                    if compute_corrections {
+                        quantize_block64_neon::<true>(slice.as_ptr(), data.as_mut_ptr().add(dest))
+                    } else {
+                        quantize_block64_neon::<false>(slice.as_ptr(), data.as_mut_ptr().add(dest))
+                    }
+                };
+                scales[t * blocks_per_row + block_index] = scale;
+                if compute_corrections {
+                    corrections[correction_index] = 8 * sum;
+                }
+                continue;
+            }
             let max_abs = slice.iter().fold(0.0f32, |acc, v| acc.max(v.abs()));
             let scale = if max_abs > 0.0 { max_abs / 127.0 } else { 1.0 };
             scales[t * blocks_per_row + block_index] = scale;
-            let dest = (t * blocks_per_row + block_index) * block_size;
             let inv_scale = 1.0 / scale;
             let mut sum = 0i32;
             for (offset, value) in slice.iter().enumerate() {
                 let quantized = (value * inv_scale).round().clamp(-127.0, 127.0) as i8;
                 data[dest + offset] = quantized;
-                sum += quantized as i32;
+                if compute_corrections {
+                    sum += quantized as i32;
+                }
             }
-            corrections[(t * blocks_per_row + block_index) * 4] = 8 * sum;
+            if compute_corrections {
+                corrections[correction_index] = 8 * sum;
+            }
         }
     }
     Ok(QuantizedActivations {
@@ -409,6 +434,53 @@ fn quantize_activations(
         corrections,
         blocks_per_row,
     })
+}
+
+#[cfg(target_arch = "aarch64")]
+#[inline]
+unsafe fn quantize_block64_neon<const SUMS: bool>(src: *const f32, dst: *mut i8) -> (f32, i32) {
+    use std::arch::aarch64::*;
+    let mut vmax = vdupq_n_f32(0.0);
+    let mut index = 0usize;
+    while index < 64 {
+        let value = vld1q_f32(src.add(index));
+        vmax = vmaxq_f32(vmax, vabsq_f32(value));
+        index += 4;
+    }
+    let max_abs = vmaxvq_f32(vmax);
+    let scale = if max_abs > 0.0 { max_abs / 127.0 } else { 1.0 };
+    let inv = if max_abs > 0.0 { 127.0 / max_abs } else { 1.0 };
+    let v_inv = vdupq_n_f32(inv);
+    let v_max_i = vdupq_n_s32(127);
+    let v_min_i = vdupq_n_s32(-127);
+    let mut sum_vec = vdupq_n_s32(0);
+    let mut offset = 0usize;
+    while offset < 64 {
+        let x0 = vld1q_f32(src.add(offset));
+        let x1 = vld1q_f32(src.add(offset + 4));
+        let q0 = vmaxq_s32(
+            vminq_s32(vcvtnq_s32_f32(vmulq_f32(x0, v_inv)), v_max_i),
+            v_min_i,
+        );
+        let q1 = vmaxq_s32(
+            vminq_s32(vcvtnq_s32_f32(vmulq_f32(x1, v_inv)), v_max_i),
+            v_min_i,
+        );
+        let low = vqmovn_s32(q0);
+        let high = vqmovn_s32(q1);
+        let combined = vcombine_s16(low, high);
+        let bytes = vqmovn_s16(combined);
+        vst1_s8(dst.add(offset), bytes);
+        if SUMS {
+            let widened = vmovl_s8(bytes);
+            let lo32 = vmovl_s16(vget_low_s16(widened));
+            let hi32 = vmovl_s16(vget_high_s16(widened));
+            sum_vec = vaddq_s32(sum_vec, vaddq_s32(lo32, hi32));
+        }
+        offset += 8;
+    }
+    let sum = if SUMS { vaddvq_s32(sum_vec) } else { 0 };
+    (scale, sum)
 }
 
 #[inline]
@@ -805,7 +877,7 @@ pub fn matmul_q8_fast(
     if seq == 0 {
         return Ok(out);
     }
-    let act = quantize_activations(x, seq, matrix.cols, Q8_BLOCK_SIZE)?;
+    let act = quantize_activations(x, seq, matrix.cols, Q8_BLOCK_SIZE, false)?;
     let matrix_ptr = matrix as *const Q8Matrix as usize;
     let act_ptr = &act as *const QuantizedActivations as usize;
     let out_ptr = out.as_mut_ptr() as usize;
@@ -835,7 +907,7 @@ pub fn matmul_q4_fast(
     if seq == 0 {
         return Ok(out);
     }
-    let act = quantize_activations(x, seq, matrix.cols, Q4_BLOCK_SIZE)?;
+    let act = quantize_activations(x, seq, matrix.cols, Q4_BLOCK_SIZE, true)?;
     let matrix_ptr = matrix as *const Q4Matrix as usize;
     let act_ptr = &act as *const QuantizedActivations as usize;
     let out_ptr = out.as_mut_ptr() as usize;

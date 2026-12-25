@@ -87,10 +87,11 @@ NEON SDOT Q4/Q8 block-64 kernels, fused QKV/gate-up projections, cached RoPE
 tables, vectorized SiLU/softmax, repeat-penalty sampling and a persistent
 worker pool. Everything claimed as `implemented_and_verified` is exercised by
 `cargo test --workspace` and, for the LLM engine, by real SmolLM-135M
-F32/Q8/Q4 generation runs on Apple M1 CPU. Measured Q4 throughput on SmolLM-135M
-is ~242 tok/s single-threaded and ~393–462 tok/s with the default 3-thread pool
-(matches/slightly exceeds basic Ollama CPU decode under moderate load; varies
-under background load — see `docs/LLM_RUNTIME.md`). Q4 is lossy and requires
+F32/Q8/Q4 generation runs on Apple M1 CPU. The public 30-cycle counterbalanced
+benchmark measured AnyNPU Q4 at 441.5 tok/s aggregate mean vs basic Ollama CPU
+Q4_0 396.2 tok/s (+11.5% aggregate, +12.3% paired median speedup, 22/30 paired
+cycles won; best 551.3 vs 490.6 tok/s), with shared-load variance documented in
+`benchmarks/README.md` and `docs/LLM_RUNTIME.md`. Q4 is lossy and requires
 repeat penalty 1.1 for coherent SmolLM greedy output; Q8 is the
 quality-preserving reduced-memory mode; F32 is the reference.
 

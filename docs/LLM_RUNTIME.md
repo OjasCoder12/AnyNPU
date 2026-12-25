@@ -185,21 +185,28 @@ OLLAMA_LLM_LIBRARY=cpu`. AnyNPU used `HuggingFaceTB/SmolLM-135M` safetensors
 (538.1 MB F32), same prompt token id 19556 (`Hello`, raw, greedy,
 `repeat_penalty=1.1`) and 32 generated tokens.
 
-Final alternating benchmark (same prompt, requests interleaved cycle by cycle,
-7 cycles; system load average ~4.1; token/s is decode-only):
+Public 30-cycle counterbalanced benchmark (same prompt, requests interleaved
+cycle by cycle with alternating order; system load average ~5–6; token/s is
+decode-only; raw data in
+[`benchmarks/smollm-135m-m1-cpu.json`](../benchmarks/smollm-135m-m1-cpu.json)):
 
-| Runtime | Median tok/s | Best tok/s | Notes |
+| Metric | AnyNPU Q4 block-64 | Ollama Q4_0 | Improvement |
 |---|---|---|---|
-| Ollama `smollm:135m` Q4_0 (llama.cpp, 4 threads) | 350.4 | 426.6 | 7 tokens/request until EOS (per-token eval speed) |
-| AnyNPU Rust LLM Q4 block-64 (default 3 threads) | **393.2** | **475.2** | 32 tokens/request; ~12% higher median/best in this run |
+| Paired speedup (median of per-cycle ratios) | — | — | **1.123× (+12.3%)** |
+| Aggregate mean decode throughput | **441.5 tok/s** | 396.2 tok/s | **+11.5%** |
+| Marginal median throughput | 473.7 tok/s | 413.5 tok/s | +14.6% |
+| Best observed cycle | 551.3 tok/s | 490.6 tok/s | +12.4% |
+| Paired cycles won | **22 / 30** | 8 / 30 | — |
 
-Earlier alternating runs on the same machine under different background load
-showed the result is sensitive to CPU contention: at load ~3.3 AnyNPU Q4 was
-458.8 vs Ollama 416.2 tok/s (+10%); at load ~7 AnyNPU Q4 was 358.8 vs Ollama
-398.7 tok/s (-10%). **Conclusion: AnyNPU Q4 now matches or slightly exceeds
-basic Ollama/llama.cpp CPU decode under normal load and can trail under heavy
-background contention; it is no longer 60× slower.** It is a fair CPU-only
-comparison (neither used Metal/GPU); GPU/Metal was not measurable in this VM.
+The machine is shared and throughput is sensitive to CPU contention: per-cycle
+paired ratios ranged from 0.649 to 1.876. A smaller 7-cycle run under different
+load measured +3.5% median, and an earlier heavy-load run measured about −10%.
+**Conclusion: AnyNPU Q4 is ~10–12% faster than basic Ollama/llama.cpp CPU
+decode under the measured moderate-load conditions (441.5 vs 396.2 tok/s
+aggregate; +12.3% paired median; 22/30 wins), with parity-to-slower possible
+under heavy background contention — not a guaranteed win on every run.** It is
+a fair CPU-only comparison (neither used Metal/GPU); GPU/Metal was not
+measurable in this VM.
 
 Other measured numbers on the same machine (varies with system load):
 
@@ -207,14 +214,20 @@ Other measured numbers on the same machine (varies with system load):
 |---|---|---|---|
 | AnyNPU F32 | 538.1 MB | ~29–46 tok/s | exact reference; memory-bound |
 | AnyNPU Q8 block-64 | 256.3 MB (≈143 MB read/token; 113 MB embedding kept F32) | ~240–300 tok/s | coherent output |
-| AnyNPU Q4 block-64 | 189.0 MB (≈76 MB read/token; 113 MB embedding kept F32) | ~242 tok/s single thread; 393–462 tok/s default 3 threads | ~37× faster than the previous scalar F32 engine (6.57 tok/s) on one thread |
-| Ollama Q4_0 | 85.8 MiB file, ~190 MiB runtime buffers | ~350–440 tok/s | llama.cpp 4 threads |
+| AnyNPU Q4 block-64 | 189.0 MB (≈76 MB read/token; 113 MB embedding kept F32) | ~441.5 tok/s aggregate mean (public 30-cycle run); previous optimized build ~242 tok/s single-thread | ~67× faster than the previous scalar F32 engine (6.57 tok/s); further NEON kernels reduced single-thread CPU time ~5% in controlled 128-token runs |
+| Ollama Q4_0 | 85.8 MiB file, ~190 MiB runtime buffers | ~396.2 tok/s aggregate mean (public 30-cycle run) | llama.cpp 4 threads |
 
-Longer generation slows down as attention grows: 32 tokens at 69.3 ms median
-(461.8 tok/s) versus 128 tokens at 383.7 ms median (333.6 tok/s) in moderate
-load runs. Model load: F32 ~0.6–1.7 s; Q8/Q4 include quantization on load
-(~0.9–4.8 s depending on system load); Python Hugging Face tokenizer import
-takes ~6–8 s cold.
+Longer generation slows down as attention grows with KV-cache length (32
+tokens is faster than 128 tokens). Model load: F32 ~0.6–1.7 s; Q8/Q4 include
+quantization on load (~0.9–4.8 s depending on system load); Python Hugging
+Face tokenizer import takes ~6–8 s cold.
+
+Further optimization after the first optimized Q4 build: NEON-vectorized int8
+activation quantization with optional Q4 bias correction, NEON RMSNorm, fused
+three-query-head attention helpers (`dot3`/`axpy3`) with KV blocks walked once
+per layer instead of once per head, and in-place query/key slices in QKV
+output. Controlled single-thread CPU-time measurements on 128 tokens showed
+about a 5% reduction versus the previous optimized build.
 
 Reproduce (AnyNPU):
 
@@ -223,6 +236,10 @@ PYTHONPATH=src python3 -m anynpu llm bench /tmp/anynpu-smollm \
   --prompt "Hello" --tokenizer auto --max-tokens 32 --runs 3 --warmup 1 \
   --quantize-q4 --repeat-penalty 1.1 --json
 ```
+
+Reproduce the paired 30-cycle comparison with
+`scripts/benchmark_smollm_vs_ollama.py` (see
+[`benchmarks/README.md`](../benchmarks/README.md)).
 
 Reproduce (Ollama, CPU-only in a VM without working Metal):
 
@@ -253,9 +270,9 @@ measured for either runtime. The machine was shared and loaded (load average
 | Sampling (greedy, temperature, top-k, top-p), deterministic seed, repeat penalty | `IMPLEMENTED AND VERIFIED` | Rust sampling tests, SmolLM-135M Q4 coherence with penalty 1.1 |
 | Streaming and cancellation (token callback, cancel flag) | `IMPLEMENTED AND VERIFIED` | Rust engine tests, Python C ABI callback/cancel tests |
 | Q8 block-64 weights + int8 activation quantization | `IMPLEMENTED AND VERIFIED` | Rust kernel tests; coherent SmolLM-135M Q8 output |
-| Q4 block-64 weights + bias-corrected int4×int8 SDOT | `IMPLEMENTED AND VERIFIED` | Rust kernel comparison tests; SmolLM-135M Q4 generation (~393–462 tok/s) |
-| ARMv8.2 SDOT SIMD kernels, 4-row decode unrolling, fused QKV/gate-up, cached RoPE, vectorized SiLU/softmax | `IMPLEMENTED AND VERIFIED` on Apple M1 aarch64 | Unit tests + measured throughput; scalar fallback elsewhere |
-| Multithreaded CPU execution (persistent worker pool) | `IMPLEMENTED AND VERIFIED` | Thread-count determinism tests; scaling measured (single 242 → default 393–462 tok/s) |
+| Q4 block-64 weights + bias-corrected int4×int8 SDOT | `IMPLEMENTED AND VERIFIED` | Rust kernel comparison tests; SmolLM-135M Q4 generation (public 30-cycle benchmark 441.5 vs Ollama 396.2 tok/s aggregate mean) |
+| ARMv8.2 SDOT/NEON kernels, 4-row decode unrolling, fused QKV/gate-up, group-3 fused attention, NEON activation quantization/RMSNorm, cached RoPE, vectorized SiLU/softmax | `IMPLEMENTED AND VERIFIED` on Apple M1 aarch64 | Unit tests + measured throughput; scalar fallback elsewhere |
+| Multithreaded CPU execution (persistent worker pool) | `IMPLEMENTED AND VERIFIED` | Thread-count determinism tests; scaling measured (single-thread to default 3-thread pool) |
 | Byte/word JSON tokenizers | `IMPLEMENTED AND VERIFIED` | Rust tokenizer tests |
 | Hugging Face BPE tokenizer in Rust | `PARTIALLY IMPLEMENTED` | Python `transformers` adapter used; Rust-native BPE absent |
 | Optimized batched GEMM kernels | `PARTIALLY IMPLEMENTED` | Row×seq parallel loop; no tiled multi-token GEMM; prefill runs token-by-token |
