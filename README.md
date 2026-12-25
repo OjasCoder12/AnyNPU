@@ -584,9 +584,24 @@ python -m anynpu llm bench /path/to/model --prompt "Hello" --max-tokens 32 --run
   [docs/LLM_RUNTIME.md](docs/LLM_RUNTIME.md),
   [docs/BENCHMARKING.md](docs/BENCHMARKING.md). No NPU/GPU LLM speedup is
   claimed.
+- **Benchmark charts** (from the raw 30-cycle JSON):
+  [benchmarks/README.md](benchmarks/README.md#charts).
 - See [docs/ARCHITECTURE_AUDIT.md](docs/ARCHITECTURE_AUDIT.md) for the full
   audit, defects, changes, test results, performance comparison, known
   limitations and roadmap.
+
+### SmolLM-135M CPU benchmark charts vs basic Ollama
+
+![SmolLM-135M benchmark summary: AnyNPU vs Ollama](benchmarks/charts/summary_comparison.png)
+
+![Cycle-by-cycle decode throughput: AnyNPU vs Ollama](benchmarks/charts/throughput_by_cycle.png)
+
+![Paired speedup per cycle: AnyNPU ÷ Ollama](benchmarks/charts/paired_speedup_by_cycle.png)
+
+Red bars are the 8/30 cycles where Ollama was faster under shared-machine load.
+Configuration, load caveats and raw data are in
+[benchmarks/README.md](benchmarks/README.md) and
+[benchmarks/smollm-135m-m1-cpu.json](benchmarks/smollm-135m-m1-cpu.json).
 
 ---
 
