@@ -15,6 +15,24 @@ decode throughput**:
 Raw cycles, environment and configuration: [`smollm-135m-m1-cpu.json`](smollm-135m-m1-cpu.json).
 Reproduce with [`scripts/benchmark_smollm_vs_ollama.py`](../scripts/benchmark_smollm_vs_ollama.py).
 
+## Charts
+
+![Cycle-by-cycle decode throughput: AnyNPU vs Ollama](charts/throughput_by_cycle.png)
+
+![Paired speedup per cycle: AnyNPU ÷ Ollama](charts/paired_speedup_by_cycle.png)
+
+![Summary comparison: AnyNPU vs Ollama](charts/summary_comparison.png)
+
+Charts are rendered directly from the raw JSON by
+[`scripts/plot_smollm_benchmark.py`](../scripts/plot_smollm_benchmark.py)
+(requires `matplotlib`):
+
+```bash
+python3 scripts/plot_smollm_benchmark.py \
+  --input benchmarks/smollm-135m-m1-cpu.json \
+  --out-dir benchmarks/charts
+```
+
 ## Configuration
 
 - Machine: Apple M1, 8 GB RAM, macOS arm64, shared/background-loaded
