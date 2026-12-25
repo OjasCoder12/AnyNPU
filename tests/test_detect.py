@@ -17,7 +17,8 @@ from anynpu.detect import (
 
 
 def _pci_entry(root: Path, address: str, vendor: str, device: str, cls: str, driver: str = "") -> None:
-    base = root / "sys" / "bus" / "pci" / "devices" / address
+    # Windows paths cannot contain ':' so sanitize PCI addresses in fixtures.
+    base = root / "sys" / "bus" / "pci" / "devices" / address.replace(":", "_")
     base.mkdir(parents=True, exist_ok=True)
     (base / "vendor").write_text(vendor + "\n")
     (base / "device").write_text(device + "\n")
