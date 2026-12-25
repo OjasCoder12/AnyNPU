@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Reproduce the SmolLM-135M CPU benchmark: AnyNPU Rust LLM vs basic Ollama.
+"""Reproduce the SmolLM-135M CPU benchmark: AnyNPU Rust LLM vs Ollama.
 
 Requires:
 - built native library (`cd rust && cargo build --release --workspace`)

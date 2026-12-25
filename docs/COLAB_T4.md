@@ -13,14 +13,14 @@ This page gives copy-paste Colab cells for a Tesla T4 16 GB runtime.
 On a Colab Tesla T4, the Torch backend measured **20,238.96 tok/s median
 aggregate decode throughput at batch 1024 and 32 generated tokens, 97.0%
 average / 100% max GPU utilization** (best 20,526.27; verification runs
-reached 21,885, 22,123 and 22,220 tok/s). Basic Ollama on the same T4 measured
+reached 21,885, 22,123 and 22,220 tok/s). Ollama on the same T4 measured
 **521.51 tok/s median single-stream** over 30 cycles. See
 [`benchmarks/README.md`](../benchmarks/README.md) and
 [`benchmarks/smollm-135m-t4-colab.json`](../benchmarks/smollm-135m-t4-colab.json).
 
 The 20k figure is batched aggregate throughput, not single-user latency:
 single-stream (batch 1) measured 33.32 tok/s for AnyNPU Torch vs 521.51 tok/s
-for Ollama basic.
+for Ollama.
 
 ## 1. Check the runtime and GPU
 
@@ -83,7 +83,7 @@ pipeline):
   --output /content/t4_benchmark.json
 ```
 
-## 5. Basic Ollama on the same T4 (comparison)
+## 5. Ollama vs AnyNPU on the same T4 (comparison)
 
 Install `zstd` and Ollama, start the server, and pull `smollm:135m`:
 
@@ -102,14 +102,14 @@ time.sleep(5)
 !OLLAMA_HOST=127.0.0.1:11434 /usr/local/bin/ollama pull smollm:135m
 ```
 
-Run the 30-cycle basic benchmark (only `num_predict=32` is set; default Ollama
+Run the 30-cycle benchmark (only `num_predict=32` is set; default Ollama
 runtime settings):
 
 ```python
 !cd /content/AnyNPU && python scripts/benchmark_ollama_t4.py \
   --ollama-model smollm:135m --prompt Hello \
   --num-predict 32 --cycles 30 --warmup 3 \
-  --output /content/ollama_t4_basic.json
+  --output /content/ollama_t4.json
 ```
 
 ## 6. Regenerate the comparison charts
@@ -126,9 +126,9 @@ runtime settings):
   (`anynpu.torch_llm`).
 - The 20k+ number is aggregate tokens/s across 1,024 concurrent sequences in
   decode-only timing, not a single-stream latency claim.
-- On a single stream, Ollama basic is faster than AnyNPU Torch (521.5 vs
+- On a single stream, Ollama is faster than AnyNPU Torch (521.5 vs
   33.3 tok/s) because AnyNPU's Python decode loop is host-bound.
-- Ollama basic sometimes stops early at EOS (`eval_count` 7–18 instead of 32);
+- Ollama sometimes stops early at EOS (`eval_count` 7–18 instead of 32);
   its tokens/s is still computed from `eval_count / eval_duration`.
 - Colab T4 clocks/load vary; repeated AnyNPU runs measured 20.0k–22.4k tok/s
   at batch 1024–1536.

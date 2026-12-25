@@ -572,7 +572,7 @@ python -m anynpu llm bench /path/to/model --prompt "Hello" --max-tokens 32 --run
   listed as partial/not implemented.
 - **Measured honesty**: on Apple M1 CPU (CPU-only; Metal fails in this VM), the
   public 30-cycle counterbalanced benchmark measured AnyNPU Q4 block-64 at
-  **441.5 tok/s aggregate mean** vs basic Ollama/llama.cpp Q4_0 **396.2 tok/s**
+  **441.5 tok/s aggregate mean** vs Ollama/llama.cpp Q4_0 **396.2 tok/s**
   (**+11.5% aggregate, +12.3% paired median speedup**, 22/30 paired cycles won;
   best 551.3 vs 490.6 tok/s), up from 6.57 tok/s for the previous scalar F32
   engine. Shared-machine load varies results (smaller/heavier-load runs ranged
@@ -583,8 +583,7 @@ python -m anynpu llm bench /path/to/model --prompt "Hello" --max-tokens 32 --run
   backend (`anynpu llm bench --backend torch`, `anynpu.torch_llm`) measured
   **20,239 tok/s median aggregate** at batch 1024 and 32 generated tokens
   (best 20,526; **97.0% avg / 100% max GPU utilization**; verification runs
-  21,885, 22,123 and 22,220 tok/s), vs **521.5 tok/s median single-stream** for basic
-  Ollama `smollm:135m` on the same T4; single-stream AnyNPU Torch was 33.3
+  21,885, 22,123 and 22,220 tok/s), vs **521.5 tok/s median single-stream** for Ollama `smollm:135m` on the same T4; single-stream AnyNPU Torch was 33.3
   tok/s vs Ollama 521.5 tok/s, so the 38.8× ratio is batched aggregate, not
   single-user latency. Raw data and reproduction:
   [benchmarks/README.md](benchmarks/README.md),
@@ -597,15 +596,15 @@ python -m anynpu llm bench /path/to/model --prompt "Hello" --max-tokens 32 --run
   audit, defects, changes, test results, performance comparison, known
   limitations and roadmap.
 
-### Colab Tesla T4 benchmark charts: AnyNPU Torch backend vs basic Ollama
+### Colab Tesla T4 benchmark charts: AnyNPU Torch backend vs Ollama
 
 ![Colab T4: AnyNPU Torch batch scaling and GPU utilization](benchmarks/charts/t4_anynpu_scaling.png)
 
 ![Colab T4: aggregate and single-stream comparison](benchmarks/charts/t4_comparison_summary.png)
 
-![Colab T4: Ollama basic 30-cycle throughput](benchmarks/charts/t4_ollama_cycles.png)
+![Colab T4: Ollama 30-cycle throughput](benchmarks/charts/t4_ollama_cycles.png)
 
-### SmolLM-135M CPU benchmark charts vs basic Ollama
+### SmolLM-135M CPU benchmark charts: AnyNPU vs Ollama
 
 ![SmolLM-135M benchmark summary: AnyNPU vs Ollama](benchmarks/charts/summary_comparison.png)
 
@@ -816,7 +815,7 @@ Provider options can also be passed programmatically via `create_session(..., pr
 - **Preparation needs `onnx` and real calibration for accuracy.** Synthetic calibration only smoke-tests the pipeline; compare prepared-model outputs with the original float model on your validation set to measure quantization accuracy, and use `anynpu bench` with suitable `--atol/--rtol` to verify provider parity. Dynamic quantization is not QDQ and is not a full NPU acceleration path.
 - **Low-RAM staging is ONNX-only and trades disk/latency for RAM.** `anynpu lowram prepare` loads the whole ONNX model transiently and writes a second copy of the weights as stage files; the default one-stage cache reloads stages on each transition. `bench`/`tune` create provider sessions directly and expect the source ONNX model/bundle, not a low-RAM plan. Scikit-learn uses joblib memory-mapping best-effort; Hugging Face and TorchScript ignore `--low-memory`. See [docs/LOWRAM.md](docs/LOWRAM.md).
 - **Training acceleration search was physically verified on CPU in this release.** The Adaptive Training Engine's CUDA/ROCm/XPU/MPS/NPU branches follow PyTorch's autocast/GradScaler/optimizer/TF32 contracts and are covered by unit tests with built-in device profiles, but were not run on physical GPU/NPU hardware here. Mixed precision can change convergence; validate loss curves. See [docs/TRAINING_ENGINE.md](docs/TRAINING_ENGINE.md).
-- **The Rust LLM engine is an optimized CPU engine at 0.5.0, not an accelerator backend; a separate PyTorch accelerator backend is available.** The Rust `anynpu-llm` engine supports Llama-style architectures (verified on SmolLM-135M) with NEON SDOT Q4/Q8 block-64 kernels, fused QKV/gate-up projections, cached RoPE tables, vectorized activation quantization/RMSNorm/SiLU/softmax, group-3 fused attention, repeat-penalty sampling and a persistent thread pool. It still has no FlashAttention, GPU/NPU offload, device-resident weight management or Rust-native BPE tokenizer, and prefill runs token-by-token. `anynpu.torch_llm` / `anynpu llm bench --backend torch` (auto-selected on CUDA) adds PyTorch/Transformers CUDA/MPS/CPU execution; on a Tesla T4 it measured 20,239 tok/s aggregate at batch 1024 (97–100% GPU utilization) vs 521.5 tok/s basic Ollama single-stream, while single-stream AnyNPU Torch was 33.3 tok/s vs Ollama 521.5 tok/s. Q4 is lossy: on SmolLM-135M plain greedy sampling degenerates into repetition; use `--repeat-penalty 1.1` (Q8/F32 are the quality modes). CPU throughput varies with shared-machine load (public 30-cycle benchmark: +11.5% aggregate / +12.3% paired median vs basic Ollama; smaller or heavy-load runs ranged from +3.5% to −10%). GPT-2 is detected but not executed. See [docs/LLM_RUNTIME.md](docs/LLM_RUNTIME.md), [docs/COLAB_T4.md](docs/COLAB_T4.md) and [benchmarks/README.md](benchmarks/README.md).
+- **The Rust LLM engine is an optimized CPU engine at 0.5.0, not an accelerator backend; a separate PyTorch accelerator backend is available.** The Rust `anynpu-llm` engine supports Llama-style architectures (verified on SmolLM-135M) with NEON SDOT Q4/Q8 block-64 kernels, fused QKV/gate-up projections, cached RoPE tables, vectorized activation quantization/RMSNorm/SiLU/softmax, group-3 fused attention, repeat-penalty sampling and a persistent thread pool. It still has no FlashAttention, GPU/NPU offload, device-resident weight management or Rust-native BPE tokenizer, and prefill runs token-by-token. `anynpu.torch_llm` / `anynpu llm bench --backend torch` (auto-selected on CUDA) adds PyTorch/Transformers CUDA/MPS/CPU execution; on a Tesla T4 it measured 20,239 tok/s aggregate at batch 1024 (97–100% GPU utilization) vs 521.5 tok/s Ollama single-stream, while single-stream AnyNPU Torch was 33.3 tok/s vs Ollama 521.5 tok/s. Q4 is lossy: on SmolLM-135M plain greedy sampling degenerates into repetition; use `--repeat-penalty 1.1` (Q8/F32 are the quality modes). CPU throughput varies with shared-machine load (public 30-cycle benchmark: +11.5% aggregate / +12.3% paired median vs Ollama; smaller or heavy-load runs ranged from +3.5% to −10%). GPT-2 is detected but not executed. See [docs/LLM_RUNTIME.md](docs/LLM_RUNTIME.md), [docs/COLAB_T4.md](docs/COLAB_T4.md) and [benchmarks/README.md](benchmarks/README.md).
 - **New capability/profiling/memory features are hardware-validated on CPU (and Core ML EP trace) only.** QNN, OpenVINO NPU, Vitis AI, NNAPI, CUDA, ROCm, DirectML and vendor plugin paths are covered by simulated-runtime contract tests, not physical hardware here; their capability declarations say `implemented_hardware_validation_pending`. A Core ML trace shows assignment to `CoreMLExecutionProvider` but cannot prove whether Core ML internally ran on ANE or GPU. `zero_copy` is declared false everywhere. The memory manager is not integrated into ORT I/O binding yet. Accelerator utilization, transfer overhead and energy are `null` unless actually measured. See [docs/HARDWARE_MATRIX.md](docs/HARDWARE_MATRIX.md) and [docs/PROFILING.md](docs/PROFILING.md).
 - **Testing scope.** End-to-end tests in this repository run on an Apple Silicon Mac with real ONNX Runtime CPU + Core ML, real PyTorch CPU, real TorchScript, real scikit-learn and real local Hugging Face pipelines; `prepare`/low-RAM/TorchScript→ONNX tests require the optional `onnx` package. The server, preparation and low-RAM staged execution pipelines are tested over real HTTP/ONNX files locally. Qualcomm, Intel, AMD, Android, CUDA and other vendor paths follow the official EP contracts and are covered by unit tests with simulated runtimes, not by physical hardware in CI. Please report the exact `anynpu doctor --json` output with any vendor-specific issue.
 - **Trademarks** belong to their owners; AnyNPU is not affiliated with or endorsed by Apple, Qualcomm, Intel, AMD, Microsoft, Huawei or Google.

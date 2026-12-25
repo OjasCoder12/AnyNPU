@@ -1,5 +1,5 @@
 {
-  "benchmark": "SmolLM-135M on Tesla T4 (Google Colab): AnyNPU Torch accelerator backend vs basic Ollama",
+  "benchmark": "SmolLM-135M on Tesla T4 (Google Colab): AnyNPU Torch accelerator backend vs Ollama",
   "date": "2026-12-25",
   "environment": {
     "hardware": "NVIDIA Tesla T4 16 GB (14.56 GB reported by torch)",
@@ -161,7 +161,20 @@
       }
     ]
   },
-  "ollama_basic": {
+  "comparison": {
+    "aggregate_peak_ratio_anynpu_over_ollama": 38.81,
+    "aggregate_peak_improvement_percent": 3780.8,
+    "single_stream_ratio_ollama_over_anynpu": 15.65,
+    "note": "AnyNPU Torch peak is batched aggregate decode throughput at batch 1024; Ollama is single-stream. Single-stream AnyNPU Torch is much slower because the Python decode loop is host-bound; Ollama batches internally only across parallel requests."
+  },
+  "caveats": [
+    "AnyNPU Torch backend is PyTorch/Transformers, separate from the CPU-only Rust anynpu-llm engine.",
+    "Ollama run used default/default settings on the same T4 with only num_predict=32; some cycles stopped early at EOS (eval_count < 32) but tokens/s is decode-only.",
+    "AnyNPU Torch benchmark is decode-only tokens/s; prefill excluded from decode timing.",
+    "Batch 1024/1536 aggregate throughput requires concurrent sequences/batched decoding; it is not single-user latency.",
+    "T4 runtime is shared/cloud and clocks vary; repeated runs measured 20.0k-22.1k tok/s at batch 1024-1536."
+  ],
+  "ollama": {
     "model": "smollm:135m",
     "options": {
       "num_predict": 32
@@ -241,18 +254,5 @@
       32,
       32
     ]
-  },
-  "comparison": {
-    "aggregate_peak_ratio_anynpu_over_ollama": 38.81,
-    "aggregate_peak_improvement_percent": 3780.8,
-    "single_stream_ratio_ollama_over_anynpu": 15.65,
-    "note": "AnyNPU Torch peak is batched aggregate decode throughput at batch 1024; Ollama basic is single-stream. Single-stream AnyNPU Torch is much slower because the Python decode loop is host-bound; Ollama batches internally only across parallel requests."
-  },
-  "caveats": [
-    "AnyNPU Torch backend is PyTorch/Transformers, separate from the CPU-only Rust anynpu-llm engine.",
-    "Ollama run used default/basic settings on the same T4 with only num_predict=32; some cycles stopped early at EOS (eval_count < 32) but tokens/s is decode-only.",
-    "AnyNPU Torch benchmark is decode-only tokens/s; prefill excluded from decode timing.",
-    "Batch 1024/1536 aggregate throughput requires concurrent sequences/batched decoding; it is not single-user latency.",
-    "T4 runtime is shared/cloud and clocks vary; repeated runs measured 20.0k-22.1k tok/s at batch 1024-1536."
-  ]
+  }
 }

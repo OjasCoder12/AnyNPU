@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Render charts for the Colab T4 comparison (AnyNPU Torch vs basic Ollama).
+"""Render charts for the Colab T4 comparison (AnyNPU Torch vs Ollama).
 
 Reads benchmarks/smollm-135m-t4-colab.json and writes PNG charts to
 benchmarks/charts/ next to the existing Apple M1 CPU charts.
@@ -51,7 +51,7 @@ def style_axis(ax, title: str, subtitle: str) -> None:
 
 def plot_scaling(data: dict, output: Path) -> None:
     rows = data["anynpu_torch"]["results"]
-    ollama = data["ollama_basic"]["summary"]["median_tokens_per_s"]
+    ollama = data["ollama"]["summary"]["median_tokens_per_s"]
     batches = [row["batch"] for row in rows]
     median = [row["median_tokens_per_s"] for row in rows]
     util_avg = [row["gpu_utilization_avg_pct"] or 0 for row in rows]
@@ -63,7 +63,7 @@ def plot_scaling(data: dict, output: Path) -> None:
     style_axis(
         ax,
         "Colab Tesla T4: AnyNPU Torch accelerator backend batch scaling",
-        "SmolLM-135M fp16, decode-only, max_tokens=32, prompt Hello; dashed line = Ollama basic single-stream",
+        "SmolLM-135M fp16, decode-only, max_tokens=32, prompt Hello; dashed line = Ollama single-stream",
     )
     ax.plot(
         batches,
@@ -80,7 +80,7 @@ def plot_scaling(data: dict, output: Path) -> None:
         color=OLLAMA_COLOR,
         linestyle="--",
         linewidth=1.5,
-        label=f"Ollama basic median {ollama:.1f} tok/s (single-stream)",
+        label=f"Ollama median {ollama:.1f} tok/s (single-stream)",
         zorder=3,
     )
     for batch, value in zip(batches, median):
@@ -163,7 +163,7 @@ def plot_comparison(data: dict, output: Path) -> None:
     anynpu = data["anynpu_torch"]
     best = anynpu["best"]["median_tokens_per_s"]
     single = anynpu["single"]["median_tokens_per_s"]
-    ollama = data["ollama_basic"]["summary"]["median_tokens_per_s"]
+    ollama = data["ollama"]["summary"]["median_tokens_per_s"]
     ratio = data["comparison"]["aggregate_peak_ratio_anynpu_over_ollama"]
     single_ratio = data["comparison"]["single_stream_ratio_ollama_over_anynpu"]
 
@@ -171,10 +171,10 @@ def plot_comparison(data: dict, output: Path) -> None:
     style_axis(
         ax1,
         "Batched / aggregate throughput",
-        "Maxed AnyNPU (batch 1024, 32 tokens) vs Ollama basic single-stream",
+        "Maxed AnyNPU (batch 1024, 32 tokens) vs Ollama single-stream",
     )
     bars = ax1.bar(
-        ["AnyNPU Torch\nbatch 1024", "Ollama basic\nsingle-stream"],
+        ["AnyNPU Torch\nbatch 1024", "Ollama\nsingle-stream"],
         [best, ollama],
         color=[ANYNPU_COLOR, OLLAMA_COLOR],
         width=0.55,
@@ -210,7 +210,7 @@ def plot_comparison(data: dict, output: Path) -> None:
         "Same model, batch 1; Ollama's default runtime is much lower-latency here",
     )
     bars2 = ax2.bar(
-        ["AnyNPU Torch\nbatch 1", "Ollama basic\nsingle-stream"],
+        ["AnyNPU Torch\nbatch 1", "Ollama\nsingle-stream"],
         [single, ollama],
         color=[ANYNPU_COLOR, OLLAMA_COLOR],
         width=0.55,
@@ -253,7 +253,7 @@ def plot_comparison(data: dict, output: Path) -> None:
 
 
 def plot_ollama_cycles(data: dict, output: Path) -> None:
-    ollama = data["ollama_basic"]
+    ollama = data["ollama"]
     values = ollama["cycle_tokens_per_s"]
     median = ollama["summary"]["median_tokens_per_s"]
     best = ollama["summary"]["best_tokens_per_s"]
@@ -262,7 +262,7 @@ def plot_ollama_cycles(data: dict, output: Path) -> None:
     fig, ax = plt.subplots(figsize=(11, 4.8), dpi=160)
     style_axis(
         ax,
-        "Ollama basic on Colab T4: 30-cycle single-stream decode",
+        "Ollama on Colab T4: 30-cycle single-stream decode",
         f"smollm:135m on Tesla T4, default runtime, num_predict=32 · median {median:.1f} tok/s · best {best:.1f} tok/s",
     )
     ax.plot(

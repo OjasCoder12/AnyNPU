@@ -169,8 +169,8 @@ core section), `__init__.py` (exports; version kept `0.5.0`).
 | Training capability probe, separate declarations, LoRA/QLoRA | `IMPLEMENTED AND VERIFIED` on CPU | GPU/NPU training validation pending |
 | Rust core workspace (all 12 crates) + C ABI + `anynpu-rs` CLI | `IMPLEMENTED AND VERIFIED` | std-only, panic isolation, 81 tests |
 | Paged KV cache, prefix caching, continuous batching, chunked prefill, streaming/cancel, sampling, repeat penalty | `IMPLEMENTED AND VERIFIED` | Rust tests + SmolLM-135M CPU run |
-| LLM Llama/Mistral/Qwen2/SmolLM CPU execution, optimized Q4/Q8 block-64 kernels, NEON SDOT, NEON activation quantization/RMSNorm, group-3 fused attention, fused projections, cached RoPE, vectorized SiLU/softmax, multithreaded worker pool | `IMPLEMENTED AND VERIFIED` on Apple M1 CPU | Rust tests + real SmolLM-135M runs; public 30-cycle benchmark 441.5 vs basic Ollama CPU 396.2 tok/s aggregate mean (+11.5%, +12.3% paired median, 22/30 wins); shared-machine load varies results |
-| PyTorch accelerator LLM backend (CUDA/MPS/CPU, batched decode, decode-only benchmarking) | `IMPLEMENTED AND VERIFIED` on Tesla T4 CUDA and CPU | Real SmolLM-135M T4 run: 20,238.96 tok/s median aggregate at batch 1024, 32 tokens, 97.0% avg / 100% max GPU utilization; basic Ollama same-T4 521.51 tok/s single-stream; CLI/tests cover CPU path |
+| LLM Llama/Mistral/Qwen2/SmolLM CPU execution, optimized Q4/Q8 block-64 kernels, NEON SDOT, NEON activation quantization/RMSNorm, group-3 fused attention, fused projections, cached RoPE, vectorized SiLU/softmax, multithreaded worker pool | `IMPLEMENTED AND VERIFIED` on Apple M1 CPU | Rust tests + real SmolLM-135M runs; public 30-cycle benchmark 441.5 vs Ollama CPU 396.2 tok/s aggregate mean (+11.5%, +12.3% paired median, 22/30 wins); shared-machine load varies results |
+| PyTorch accelerator LLM backend (CUDA/MPS/CPU, batched decode, decode-only benchmarking) | `IMPLEMENTED AND VERIFIED` on Tesla T4 CUDA and CPU | Real SmolLM-135M T4 run: 20,238.96 tok/s median aggregate at batch 1024, 32 tokens, 97.0% avg / 100% max GPU utilization; Ollama same-T4 521.51 tok/s single-stream; CLI/tests cover CPU path |
 | Q4 quantized quality for tiny models (no repeat penalty) | `PARTIALLY IMPLEMENTED` | Q4 block-64 changes SmolLM-135M greedy output and degenerates without repeat penalty; coherent with `--repeat-penalty 1.1`; Q8 preserves coherent output |
 | HF BPE tokenizer in Rust | `PARTIALLY IMPLEMENTED` | Loaded through Python `transformers` adapter |
 | Batched/prefill optimized LLM kernels | `PARTIALLY IMPLEMENTED` | Parallel row×seq GEMV; prefill still token-by-token, no tiled batched GEMM |
@@ -286,7 +286,7 @@ The full matrix with per-provider validation evidence is in
 | PyTorch GPU/NPU training | `IMPLEMENTED, HARDWARE VALIDATION PENDING` | Contract/device-profile tests only here |
 | NPU full backpropagation via ORT EPs | `NOT IMPLEMENTED` | EPs are inference adapters; feature extraction only |
 | Rust `CpuBackend` | `IMPLEMENTED AND VERIFIED` (inference only) | 81 Rust tests, self-test |
-| Rust LLM engine on CPU | `IMPLEMENTED AND VERIFIED` | SmolLM-135M F32/Q8/Q4 runs on CPU; public 30-cycle benchmark 441.5 vs basic Ollama CPU 396.2 tok/s aggregate mean (+11.5%, +12.3% paired median, 22/30 wins); shared-machine load varies |
+| Rust LLM engine on CPU | `IMPLEMENTED AND VERIFIED` | SmolLM-135M F32/Q8/Q4 runs on CPU; public 30-cycle benchmark 441.5 vs Ollama CPU 396.2 tok/s aggregate mean (+11.5%, +12.3% paired median, 22/30 wins); shared-machine load varies |
 | LLM FlashAttention / GPU / NPU offload / native BPE / GPT-2 | `NOT IMPLEMENTED` / `PARTIALLY IMPLEMENTED` | Reported honestly by `anynpu llm info` |
 
 ---
@@ -363,7 +363,7 @@ in-place query/key slices; controlled single-thread CPU-time measurements on
 128 tokens showed about a 5% reduction versus the previous optimized build.
 Previous F32/Q8 scalar results (6.57 / 5.55 tok/s) are superseded.
 
-Conclusion: **AnyNPU Q4 measured ~10–12% faster than basic Ollama/llama.cpp CPU
+Conclusion: **AnyNPU Q4 measured ~10–12% faster than Ollama/llama.cpp CPU
 decode in the public 30-cycle benchmark (+11.5% aggregate, +12.3% paired
 median, 22/30 wins), with parity-to-slower possible under heavy background
 contention** (per-cycle paired ratios ranged 0.649–1.876; a smaller 7-cycle run
@@ -396,7 +396,7 @@ this VM; both runtimes were CPU-only.
    engine uses NEON SDOT Q4/Q8 block-64 kernels, NEON activation
    quantization/RMSNorm, group-3 fused attention, fused projections, cached
    RoPE, vectorized activations and a persistent worker pool (public 30-cycle
-   benchmark: 441.5 vs basic Ollama CPU 396.2 tok/s aggregate mean, +11.5% /
+   benchmark: 441.5 vs Ollama CPU 396.2 tok/s aggregate mean, +11.5% /
    +12.3% paired median, 22/30 wins; shared load varies results), and still
    has no FlashAttention, GPU/NPU offload or device-resident weight
    management, with token-by-token prefill. `anynpu.torch_llm` adds PyTorch/

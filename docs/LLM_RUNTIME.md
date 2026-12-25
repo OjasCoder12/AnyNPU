@@ -201,7 +201,7 @@ decode-only; raw data in
 The machine is shared and throughput is sensitive to CPU contention: per-cycle
 paired ratios ranged from 0.649 to 1.876. A smaller 7-cycle run under different
 load measured +3.5% median, and an earlier heavy-load run measured about −10%.
-**Conclusion: AnyNPU Q4 is ~10–12% faster than basic Ollama/llama.cpp CPU
+**Conclusion: AnyNPU Q4 is ~10–12% faster than Ollama/llama.cpp CPU
 decode under the measured moderate-load conditions (441.5 vs 396.2 tok/s
 aggregate; +12.3% paired median; 22/30 wins), with parity-to-slower possible
 under heavy background contention — not a guaranteed win on every run.** It is
@@ -277,10 +277,10 @@ prompt `Hello`, `max_new_tokens=32`, decode-only tokens/s):
 | AnyNPU Torch, batch 1536, 32 tokens | 19,962.19 | 20,013.58 | verification run: 22,123.13 tok/s, 99.7–100% GPU util |
 | AnyNPU Torch, batch 1024, 64 tokens | 20,029.64 | 20,151.1 | verification run, 98.6–100% GPU util |
 | AnyNPU Torch, batch 1 (single stream) | 33.32 | 33.75 | Python decode loop is host-bound |
-| Basic Ollama `smollm:135m` on same T4 | 521.51 | 589.13 | 30 cycles, default runtime, `num_predict=32` |
+| Ollama `smollm:135m` on same T4 | 521.51 | 589.13 | 30 cycles, default runtime, `num_predict=32` |
 
 **Honest comparison:** AnyNPU Torch crosses 20k tokens/s as *batched aggregate*
-throughput; it is not single-stream latency. On one stream Ollama basic is
+throughput; it is not single-stream latency. On one stream Ollama is
 faster (521.5 vs 33.3 tok/s). Reproduce with
 `PYTHONPATH=src python -m anynpu llm bench /content/SmolLM-135M --backend torch --device cuda --prompt Hello --batch-sizes 1,8,32,64,128,256,512,1024,1536 --max-tokens 32 --runs 2 --warmup 2 --json`.
 See [docs/COLAB_T4.md](COLAB_T4.md) and

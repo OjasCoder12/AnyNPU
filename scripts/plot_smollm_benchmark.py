@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Render charts for the SmolLM-135M CPU benchmark (AnyNPU vs basic Ollama).
+"""Render charts for the SmolLM-135M CPU benchmark (AnyNPU vs Ollama).
 
 Reads the raw JSON written by scripts/benchmark_smollm_vs_ollama.py and writes
 PNG charts to benchmarks/charts/. Requires matplotlib.

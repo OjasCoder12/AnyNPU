@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Benchmark basic Ollama smollm:135m generation on a CUDA host (Colab T4).
+"""Benchmark Ollama smollm:135m generation on a CUDA host (Colab T4).
 
 This is the Ollama side of the T4 comparison. It uses Ollama's default
 runtime settings (GPU when available) and only caps ``num_predict`` so the
@@ -8,7 +8,7 @@ request finishes; no batching or multi-stream tuning is applied.
 Example::
 
     python scripts/benchmark_ollama_t4.py \
-      --output /content/ollama_t4_basic.json
+      --output /content/ollama_t4.json
 """
 
 from __future__ import annotations
@@ -126,7 +126,7 @@ def main() -> int:
         )
     values = [row["tokens_per_s"] for row in rows]
     report = {
-        "benchmark": "Ollama basic generation on CUDA host",
+        "benchmark": "Ollama generation on CUDA host",
         "model": args.ollama_model,
         "prompt": args.prompt,
         "options": options,
