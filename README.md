@@ -583,7 +583,7 @@ python -m anynpu llm bench /path/to/model --prompt "Hello" --max-tokens 32 --run
   backend (`anynpu llm bench --backend torch`, `anynpu.torch_llm`) measured
   **20,239 tok/s median aggregate** at batch 1024 and 32 generated tokens
   (best 20,526; **97.0% avg / 100% max GPU utilization**; verification runs
-  21,885 and 22,123 tok/s), vs **521.5 tok/s median single-stream** for basic
+  21,885, 22,123 and 22,220 tok/s), vs **521.5 tok/s median single-stream** for basic
   Ollama `smollm:135m` on the same T4; single-stream AnyNPU Torch was 33.3
   tok/s vs Ollama 521.5 tok/s, so the 38.8× ratio is batched aggregate, not
   single-user latency. Raw data and reproduction:

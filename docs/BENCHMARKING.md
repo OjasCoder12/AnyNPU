@@ -108,7 +108,7 @@ with its default runtime and only `num_predict=32` set:
 
 The 20k+ figure is **batched aggregate** decode throughput, not single-stream
 latency; on a single stream Ollama basic is faster (521.5 vs 33.3 tok/s).
-Repeated AnyNPU T4 runs measured 20.0k–22.1k tok/s at batch 1024–1536. Raw
+Repeated AnyNPU T4 runs measured 20.0k–22.4k tok/s at batch 1024–1536. Raw
 data, full configuration, charts and reproduction are in
 [`benchmarks/README.md`](../benchmarks/README.md),
 [`benchmarks/smollm-135m-t4-colab.json`](../benchmarks/smollm-135m-t4-colab.json),

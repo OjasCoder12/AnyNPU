@@ -10,7 +10,8 @@ backend added in this change set) and the earlier **Apple M1 CPU** comparison
 on a Tesla T4 — 20,238.96 tok/s median aggregate at batch 1024, 32 generated
 tokens, 97.0% average / 100% max GPU utilization.** Repetition checks reached
 21,885.42 (batch 1024) and 22,123.13 tok/s (batch 1536), so the result stays
-above 20k across runs. On the same T4, **basic Ollama `smollm:135m` (single
+above 20k across runs; a later post-fix verification reached 22,220.29 tok/s
+median (best 22,381.2, 99.5% avg / 100% max GPU utilization). On the same T4, **basic Ollama `smollm:135m` (single
 stream, default settings, `num_predict=32`) measured 521.51 tok/s median /
 589.13 best over 30 cycles** — AnyNPU's batched aggregate is **38.8× higher**.
 
@@ -96,7 +97,7 @@ Caveats:
 - Single-stream AnyNPU Torch is slower than Ollama basic (33.3 vs 521.5 tok/s);
   the batch-1024 comparison is against Ollama's default single stream.
 - T4 runs are cloud/shared and clocks vary; repeated runs measured
-  20.0k–22.1k tok/s at batch 1024–1536.
+  20.0k–22.4k tok/s at batch 1024–1536.
 
 ---
 

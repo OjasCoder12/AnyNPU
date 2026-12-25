@@ -13,7 +13,7 @@ This page gives copy-paste Colab cells for a Tesla T4 16 GB runtime.
 On a Colab Tesla T4, the Torch backend measured **20,238.96 tok/s median
 aggregate decode throughput at batch 1024 and 32 generated tokens, 97.0%
 average / 100% max GPU utilization** (best 20,526.27; verification runs
-reached 21,885 and 22,123 tok/s). Basic Ollama on the same T4 measured
+reached 21,885, 22,123 and 22,220 tok/s). Basic Ollama on the same T4 measured
 **521.51 tok/s median single-stream** over 30 cycles. See
 [`benchmarks/README.md`](../benchmarks/README.md) and
 [`benchmarks/smollm-135m-t4-colab.json`](../benchmarks/smollm-135m-t4-colab.json).
@@ -130,5 +130,5 @@ runtime settings):
   33.3 tok/s) because AnyNPU's Python decode loop is host-bound.
 - Ollama basic sometimes stops early at EOS (`eval_count` 7–18 instead of 32);
   its tokens/s is still computed from `eval_count / eval_duration`.
-- Colab T4 clocks/load vary; repeated AnyNPU runs measured 20.0k–22.1k tok/s
+- Colab T4 clocks/load vary; repeated AnyNPU runs measured 20.0k–22.4k tok/s
   at batch 1024–1536.

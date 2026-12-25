@@ -150,6 +150,14 @@
         "best_tokens_per_s": 20151.1,
         "gpu_utilization_avg_pct": 98.6,
         "gpu_utilization_max_pct": 100
+      },
+      {
+        "max_new_tokens": 32,
+        "batch": 1024,
+        "median_tokens_per_s": 22220.29,
+        "best_tokens_per_s": 22381.2,
+        "gpu_utilization_avg_pct": 99.5,
+        "gpu_utilization_max_pct": 100
       }
     ]
   },
