@@ -579,16 +579,31 @@ python -m anynpu llm bench /path/to/model --prompt "Hello" --max-tokens 32 --run
   from +3.5% to about −10%), so treat this as ~10–12% faster under the measured
   moderate-load conditions, not a guaranteed win. Q4 is lossy (greedy output
   needs `--repeat-penalty 1.1` for coherence); Q8 is the quality-preserving
-  reduced-memory mode. Raw data and reproduction:
+  reduced-memory mode. On a **Colab Tesla T4**, the new PyTorch accelerator
+  backend (`anynpu llm bench --backend torch`, `anynpu.torch_llm`) measured
+  **20,239 tok/s median aggregate** at batch 1024 and 32 generated tokens
+  (best 20,526; **97.0% avg / 100% max GPU utilization**; verification runs
+  21,885 and 22,123 tok/s), vs **521.5 tok/s median single-stream** for basic
+  Ollama `smollm:135m` on the same T4; single-stream AnyNPU Torch was 33.3
+  tok/s vs Ollama 521.5 tok/s, so the 38.8× ratio is batched aggregate, not
+  single-user latency. Raw data and reproduction:
   [benchmarks/README.md](benchmarks/README.md),
+  [docs/COLAB_T4.md](docs/COLAB_T4.md),
   [docs/LLM_RUNTIME.md](docs/LLM_RUNTIME.md),
-  [docs/BENCHMARKING.md](docs/BENCHMARKING.md). No NPU/GPU LLM speedup is
-  claimed.
-- **Benchmark charts** (from the raw 30-cycle JSON):
-  [benchmarks/README.md](benchmarks/README.md#charts).
+  [docs/BENCHMARKING.md](docs/BENCHMARKING.md). No NPU LLM speedup is claimed.
+- **Benchmark charts** (old M1 CPU run and new Colab T4 run):
+  [benchmarks/README.md](benchmarks/README.md).
 - See [docs/ARCHITECTURE_AUDIT.md](docs/ARCHITECTURE_AUDIT.md) for the full
   audit, defects, changes, test results, performance comparison, known
   limitations and roadmap.
+
+### Colab Tesla T4 benchmark charts: AnyNPU Torch backend vs basic Ollama
+
+![Colab T4: AnyNPU Torch batch scaling and GPU utilization](benchmarks/charts/t4_anynpu_scaling.png)
+
+![Colab T4: aggregate and single-stream comparison](benchmarks/charts/t4_comparison_summary.png)
+
+![Colab T4: Ollama basic 30-cycle throughput](benchmarks/charts/t4_ollama_cycles.png)
 
 ### SmolLM-135M CPU benchmark charts vs basic Ollama
 
@@ -801,7 +816,7 @@ Provider options can also be passed programmatically via `create_session(..., pr
 - **Preparation needs `onnx` and real calibration for accuracy.** Synthetic calibration only smoke-tests the pipeline; compare prepared-model outputs with the original float model on your validation set to measure quantization accuracy, and use `anynpu bench` with suitable `--atol/--rtol` to verify provider parity. Dynamic quantization is not QDQ and is not a full NPU acceleration path.
 - **Low-RAM staging is ONNX-only and trades disk/latency for RAM.** `anynpu lowram prepare` loads the whole ONNX model transiently and writes a second copy of the weights as stage files; the default one-stage cache reloads stages on each transition. `bench`/`tune` create provider sessions directly and expect the source ONNX model/bundle, not a low-RAM plan. Scikit-learn uses joblib memory-mapping best-effort; Hugging Face and TorchScript ignore `--low-memory`. See [docs/LOWRAM.md](docs/LOWRAM.md).
 - **Training acceleration search was physically verified on CPU in this release.** The Adaptive Training Engine's CUDA/ROCm/XPU/MPS/NPU branches follow PyTorch's autocast/GradScaler/optimizer/TF32 contracts and are covered by unit tests with built-in device profiles, but were not run on physical GPU/NPU hardware here. Mixed precision can change convergence; validate loss curves. See [docs/TRAINING_ENGINE.md](docs/TRAINING_ENGINE.md).
-- **The Rust LLM engine is an optimized CPU engine at 0.5.0, not an accelerator backend.** It supports Llama-style architectures (verified on SmolLM-135M) with NEON SDOT Q4/Q8 block-64 kernels, fused QKV/gate-up projections, cached RoPE tables, vectorized activation quantization/RMSNorm/SiLU/softmax, group-3 fused attention, repeat-penalty sampling and a persistent thread pool. It still has no FlashAttention, GPU/NPU offload, device-resident weight management or Rust-native BPE tokenizer, and prefill runs token-by-token. Q4 is lossy: on SmolLM-135M plain greedy sampling degenerates into repetition; use `--repeat-penalty 1.1` (Q8/F32 are the quality modes). CPU throughput varies with shared-machine load (public 30-cycle benchmark: +11.5% aggregate / +12.3% paired median vs basic Ollama; smaller or heavy-load runs ranged from +3.5% to −10%). GPT-2 is detected but not executed. See [docs/LLM_RUNTIME.md](docs/LLM_RUNTIME.md) and [benchmarks/README.md](benchmarks/README.md).
+- **The Rust LLM engine is an optimized CPU engine at 0.5.0, not an accelerator backend; a separate PyTorch accelerator backend is available.** The Rust `anynpu-llm` engine supports Llama-style architectures (verified on SmolLM-135M) with NEON SDOT Q4/Q8 block-64 kernels, fused QKV/gate-up projections, cached RoPE tables, vectorized activation quantization/RMSNorm/SiLU/softmax, group-3 fused attention, repeat-penalty sampling and a persistent thread pool. It still has no FlashAttention, GPU/NPU offload, device-resident weight management or Rust-native BPE tokenizer, and prefill runs token-by-token. `anynpu.torch_llm` / `anynpu llm bench --backend torch` (auto-selected on CUDA) adds PyTorch/Transformers CUDA/MPS/CPU execution; on a Tesla T4 it measured 20,239 tok/s aggregate at batch 1024 (97–100% GPU utilization) vs 521.5 tok/s basic Ollama single-stream, while single-stream AnyNPU Torch was 33.3 tok/s vs Ollama 521.5 tok/s. Q4 is lossy: on SmolLM-135M plain greedy sampling degenerates into repetition; use `--repeat-penalty 1.1` (Q8/F32 are the quality modes). CPU throughput varies with shared-machine load (public 30-cycle benchmark: +11.5% aggregate / +12.3% paired median vs basic Ollama; smaller or heavy-load runs ranged from +3.5% to −10%). GPT-2 is detected but not executed. See [docs/LLM_RUNTIME.md](docs/LLM_RUNTIME.md), [docs/COLAB_T4.md](docs/COLAB_T4.md) and [benchmarks/README.md](benchmarks/README.md).
 - **New capability/profiling/memory features are hardware-validated on CPU (and Core ML EP trace) only.** QNN, OpenVINO NPU, Vitis AI, NNAPI, CUDA, ROCm, DirectML and vendor plugin paths are covered by simulated-runtime contract tests, not physical hardware here; their capability declarations say `implemented_hardware_validation_pending`. A Core ML trace shows assignment to `CoreMLExecutionProvider` but cannot prove whether Core ML internally ran on ANE or GPU. `zero_copy` is declared false everywhere. The memory manager is not integrated into ORT I/O binding yet. Accelerator utilization, transfer overhead and energy are `null` unless actually measured. See [docs/HARDWARE_MATRIX.md](docs/HARDWARE_MATRIX.md) and [docs/PROFILING.md](docs/PROFILING.md).
 - **Testing scope.** End-to-end tests in this repository run on an Apple Silicon Mac with real ONNX Runtime CPU + Core ML, real PyTorch CPU, real TorchScript, real scikit-learn and real local Hugging Face pipelines; `prepare`/low-RAM/TorchScript→ONNX tests require the optional `onnx` package. The server, preparation and low-RAM staged execution pipelines are tested over real HTTP/ONNX files locally. Qualcomm, Intel, AMD, Android, CUDA and other vendor paths follow the official EP contracts and are covered by unit tests with simulated runtimes, not by physical hardware in CI. Please report the exact `anynpu doctor --json` output with any vendor-specific issue.
 - **Trademarks** belong to their owners; AnyNPU is not affiliated with or endorsed by Apple, Qualcomm, Intel, AMD, Microsoft, Huawei or Google.
@@ -826,6 +841,7 @@ src/anynpu/
   memory.py     MemoryManager (Rust allocator via C ABI + Python fallback)
   _native.py    ctypes bridge to the Rust C ABI
   llm.py        Rust LLM engine wrapper, tokenizer adapter, streaming/cancel
+  torch_llm.py  PyTorch/Transformers CUDA/MPS/CPU accelerator LLM backend
   lora.py       pure-PyTorch LoRA/QLoRA (NF4) adapters
   training.py   PyTorch accelerator discovery, demo, script runner
   training_engine.py  Adaptive Training Engine: profile, probe, search, diagnose, train

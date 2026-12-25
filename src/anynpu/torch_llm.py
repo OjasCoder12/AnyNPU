@@ -226,10 +226,15 @@ class TorchLlmEngine:
             raise LLMError(
                 f"attn_implementation must be one of {', '.join(_ATTN_CHOICES)}"
             )
+        version = str(getattr(transformers, "__version__", "0"))
+        try:
+            major = int(version.split(".", 1)[0])
+        except ValueError:
+            major = 0
         kwargs: Dict[str, Any] = {
             "local_files_only": bool(local_files_only),
-            "torch_dtype": self.dtype,
         }
+        kwargs["dtype" if major >= 5 else "torch_dtype"] = self.dtype
         if attn_implementation != "auto":
             kwargs["attn_implementation"] = attn_implementation
         elif self.device.type == "cuda":
@@ -240,6 +245,9 @@ class TorchLlmEngine:
             )
         except (TypeError, ValueError):
             kwargs.pop("attn_implementation", None)
+            if major >= 5:
+                kwargs.pop("dtype", None)
+                kwargs["torch_dtype"] = self.dtype
             model = transformers.AutoModelForCausalLM.from_pretrained(
                 self.model_dir, **kwargs
             )
@@ -360,6 +368,12 @@ class TorchLlmEngine:
         elif self.device.type == "mps" and hasattr(self.torch, "mps"):
             self.torch.mps.synchronize()
 
+    def _output_cache(self, output: Any) -> Any:
+        cache = getattr(output, "cache", None)
+        if cache is not None:
+            return cache
+        return output.past_key_values
+
     def _detect_cache_kwarg(self) -> str:
         try:
             parameters = inspect.signature(self.model.forward).parameters
@@ -387,7 +401,7 @@ class TorchLlmEngine:
         cuda = self.device.type == "cuda"
         with torch.inference_mode():
             output = self.model(input_ids=input_ids, use_cache=True)
-            past = output.past_key_values
+            past = self._output_cache(output)
             next_token = output.logits[:, -1, :].argmax(dim=-1, keepdim=True)
             if cuda:
                 torch.cuda.synchronize()
@@ -399,7 +413,7 @@ class TorchLlmEngine:
                 started = time.perf_counter()
             for _ in range(max_new_tokens):
                 output = self._forward_step(next_token, past)
-                past = output.past_key_values
+                past = self._output_cache(output)
                 next_token = output.logits[:, -1, :].argmax(dim=-1, keepdim=True)
             if cuda:
                 end.record()
@@ -462,7 +476,7 @@ class TorchLlmEngine:
         prefill_started = time.perf_counter()
         with torch.inference_mode():
             output = self.model(input_ids=input_ids, use_cache=True)
-            past = output.past_key_values
+            past = self._output_cache(output)
             logits = output.logits[:, -1, :]
             prefill_ms = (time.perf_counter() - prefill_started) * 1000.0
             self._synchronize()
@@ -485,7 +499,7 @@ class TorchLlmEngine:
                 if step + 1 >= int(max_new_tokens):
                     break
                 output = self._forward_step(next_token, past)
-                past = output.past_key_values
+                past = self._output_cache(output)
                 logits = output.logits[:, -1, :]
             self._synchronize()
             decode_ms = (time.perf_counter() - decode_started) * 1000.0

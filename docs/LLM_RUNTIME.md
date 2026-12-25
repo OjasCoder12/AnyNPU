@@ -258,10 +258,40 @@ CPU-only because Metal fails in this VM; GPU/Metal performance was not
 measured for either runtime. The machine was shared and loaded (load average
 3–7); results vary run to run and the best/median spread is reported above.
 
+## PyTorch accelerator backend (`anynpu.torch_llm`)
+
+The Rust engine above is CPU-only at 0.5.0. AnyNPU also provides a separate
+PyTorch/Transformers backend, `anynpu.torch_llm.TorchLlmEngine`, selected
+automatically by `anynpu llm bench` when CUDA is available (or explicitly with
+`--backend torch --device cuda|mps|cpu`). It loads Hugging Face causal LMs,
+runs batched decode with CUDA events / GPU utilization sampling and reports
+decode-only throughput. It does not change the honest Rust feature status
+(`gpu_offload_and_hybrid_execution: not_implemented` for the Rust engine).
+
+Measured on a Google Colab Tesla T4 16 GB (SmolLM-135M, fp16, SDPA attention,
+prompt `Hello`, `max_new_tokens=32`, decode-only tokens/s):
+
+| Backend / setting | Median tok/s | Best tok/s | Notes |
+|---|---|---|---|
+| AnyNPU Torch, batch 1024, 32 tokens | **20,238.96** | **20,526.27** | 97.0% avg / 100% max GPU utilization, 1,995 MiB VRAM |
+| AnyNPU Torch, batch 1536, 32 tokens | 19,962.19 | 20,013.58 | verification run: 22,123.13 tok/s, 99.7–100% GPU util |
+| AnyNPU Torch, batch 1024, 64 tokens | 20,029.64 | 20,151.1 | verification run, 98.6–100% GPU util |
+| AnyNPU Torch, batch 1 (single stream) | 33.32 | 33.75 | Python decode loop is host-bound |
+| Basic Ollama `smollm:135m` on same T4 | 521.51 | 589.13 | 30 cycles, default runtime, `num_predict=32` |
+
+**Honest comparison:** AnyNPU Torch crosses 20k tokens/s as *batched aggregate*
+throughput; it is not single-stream latency. On one stream Ollama basic is
+faster (521.5 vs 33.3 tok/s). Reproduce with
+`PYTHONPATH=src python -m anynpu llm bench /content/SmolLM-135M --backend torch --device cuda --prompt Hello --batch-sizes 1,8,32,64,128,256,512,1024,1536 --max-tokens 32 --runs 2 --warmup 2 --json`.
+See [docs/COLAB_T4.md](COLAB_T4.md) and
+[benchmarks/README.md](../benchmarks/README.md) for the full method, Ollama
+comparison, raw data and charts.
+
 ## Feature status
 
 | Feature | Status | Evidence |
 |---|---|---|
+| PyTorch accelerator backend (`anynpu.torch_llm`, CUDA/MPS/CPU) | `IMPLEMENTED AND VERIFIED` on Tesla T4 CUDA and CPU | Real SmolLM-135M T4 run: 20,239 tok/s aggregate at batch 1024, 97–100% GPU utilization; CLI/tests cover CPU path |
 | Transformer architecture detection (`llama`/`mistral`/`qwen2`/`smollm`) | `IMPLEMENTED AND VERIFIED` | `cargo test --workspace`; real SmolLM-135M config |
 | SafeTensors F32/F16/BF16 loading, SHA-256 manifest | `IMPLEMENTED AND VERIFIED` | Rust unit tests, SmolLM-135M load |
 | Llama-style prefill/decode (RMSNorm, RoPE, GQA, SwiGLU, causal mask) | `IMPLEMENTED AND VERIFIED` | Incremental decode equals full forward test; SmolLM-135M CPU generation on Apple M1 |
@@ -277,7 +307,7 @@ measured for either runtime. The machine was shared and loaded (load average
 | Hugging Face BPE tokenizer in Rust | `PARTIALLY IMPLEMENTED` | Python `transformers` adapter used; Rust-native BPE absent |
 | Optimized batched GEMM kernels | `PARTIALLY IMPLEMENTED` | Row×seq parallel loop; no tiled multi-token GEMM; prefill runs token-by-token |
 | FlashAttention | `NOT IMPLEMENTED` | Scalar/NEON attention over paged KV; not claimed |
-| GPU/NPU offload and hybrid execution | `NOT IMPLEMENTED` | CPU reference engine only |
+| Rust engine GPU/NPU offload and hybrid execution | `NOT IMPLEMENTED` | Rust `anynpu-llm` is CPU-only; PyTorch accelerator backend runs on CUDA/MPS/CPU |
 | Device-resident weight management | `NOT IMPLEMENTED` | Host Vec weights |
 | GPT-2 family execution | `NOT IMPLEMENTED` | Detected and rejected clearly |
 | Multi-token parallel decode across concurrent sequences | `PARTIALLY IMPLEMENTED` | Scheduler batches sequences, scalar forward per sequence |

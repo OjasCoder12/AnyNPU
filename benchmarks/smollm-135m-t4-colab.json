@@ -1,0 +1,250 @@
+{
+  "benchmark": "SmolLM-135M on Tesla T4 (Google Colab): AnyNPU Torch accelerator backend vs basic Ollama",
+  "date": "2026-12-25",
+  "environment": {
+    "hardware": "NVIDIA Tesla T4 16 GB (14.56 GB reported by torch)",
+    "host": "Google Colab",
+    "cpu_count": 2,
+    "cuda": "13.0",
+    "torch": "2.14.1+cu130",
+    "transformers": "5.24.1",
+    "ollama_version": "0.40.26",
+    "ollama_gpu": "library=CUDA compute=7.5 name=CUDA0 description=\"Tesla T4\""
+  },
+  "prompt": "Hello (token id 19556)",
+  "max_new_tokens": 32,
+  "anynpu_torch": {
+    "backend": "torch",
+    "config": {
+      "device": "cuda",
+      "dtype": "float16",
+      "parameter_dtype": "float16",
+      "attention": "sdpa",
+      "compiled": false,
+      "runs": 2,
+      "warmup": 2,
+      "max_new_tokens": 32
+    },
+    "results": [
+      {
+        "batch": 1,
+        "median_tokens_per_s": 33.32,
+        "best_tokens_per_s": 33.75,
+        "median_decode_ms": 960.599,
+        "gpu_utilization_avg_pct": 27.8,
+        "gpu_utilization_max_pct": 32,
+        "gpu_memory_max_mib": 685
+      },
+      {
+        "batch": 8,
+        "median_tokens_per_s": 254.73,
+        "best_tokens_per_s": 256.51,
+        "median_decode_ms": 1005.048,
+        "gpu_utilization_avg_pct": 34.5,
+        "gpu_utilization_max_pct": 37,
+        "gpu_memory_max_mib": 691
+      },
+      {
+        "batch": 32,
+        "median_tokens_per_s": 758.75,
+        "best_tokens_per_s": 787.72,
+        "median_decode_ms": 1351.559,
+        "gpu_utilization_avg_pct": 30.4,
+        "gpu_utilization_max_pct": 42,
+        "gpu_memory_max_mib": 711
+      },
+      {
+        "batch": 64,
+        "median_tokens_per_s": 1910.66,
+        "best_tokens_per_s": 1981.73,
+        "median_decode_ms": 1073.365,
+        "gpu_utilization_avg_pct": 39.1,
+        "gpu_utilization_max_pct": 45,
+        "gpu_memory_max_mib": 767
+      },
+      {
+        "batch": 128,
+        "median_tokens_per_s": 4024.2,
+        "best_tokens_per_s": 4033.16,
+        "median_decode_ms": 1017.848,
+        "gpu_utilization_avg_pct": 37.1,
+        "gpu_utilization_max_pct": 44,
+        "gpu_memory_max_mib": 877
+      },
+      {
+        "batch": 256,
+        "median_tokens_per_s": 8115.06,
+        "best_tokens_per_s": 8153.4,
+        "median_decode_ms": 1009.503,
+        "gpu_utilization_avg_pct": 41.6,
+        "gpu_utilization_max_pct": 45,
+        "gpu_memory_max_mib": 1023
+      },
+      {
+        "batch": 512,
+        "median_tokens_per_s": 16066.66,
+        "best_tokens_per_s": 16100.76,
+        "median_decode_ms": 1019.756,
+        "gpu_utilization_avg_pct": 76.1,
+        "gpu_utilization_max_pct": 84,
+        "gpu_memory_max_mib": 1321
+      },
+      {
+        "batch": 1024,
+        "median_tokens_per_s": 20238.96,
+        "best_tokens_per_s": 20526.27,
+        "median_decode_ms": 1619.382,
+        "gpu_utilization_avg_pct": 97.0,
+        "gpu_utilization_max_pct": 100,
+        "gpu_memory_max_mib": 1995
+      },
+      {
+        "batch": 1536,
+        "median_tokens_per_s": 19962.19,
+        "best_tokens_per_s": 20013.58,
+        "median_decode_ms": 2462.271,
+        "gpu_utilization_avg_pct": 99.8,
+        "gpu_utilization_max_pct": 100,
+        "gpu_memory_max_mib": 2667
+      }
+    ],
+    "best": {
+      "batch": 1024,
+      "median_tokens_per_s": 20238.96,
+      "best_tokens_per_s": 20526.27,
+      "median_decode_ms": 1619.382,
+      "gpu_utilization_avg_pct": 97.0,
+      "gpu_utilization_max_pct": 100,
+      "gpu_memory_max_mib": 1995
+    },
+    "single": {
+      "batch": 1,
+      "median_tokens_per_s": 33.32,
+      "best_tokens_per_s": 33.75,
+      "median_decode_ms": 960.599,
+      "gpu_utilization_avg_pct": 27.8,
+      "gpu_utilization_max_pct": 32,
+      "gpu_memory_max_mib": 685
+    },
+    "verification_runs": [
+      {
+        "max_new_tokens": 32,
+        "batch": 1024,
+        "median_tokens_per_s": 21885.42,
+        "best_tokens_per_s": 22651.27,
+        "gpu_utilization_avg_pct": 95.0,
+        "gpu_utilization_max_pct": 100
+      },
+      {
+        "max_new_tokens": 32,
+        "batch": 1536,
+        "median_tokens_per_s": 22123.13,
+        "best_tokens_per_s": 22161.11,
+        "gpu_utilization_avg_pct": 99.7,
+        "gpu_utilization_max_pct": 100
+      },
+      {
+        "max_new_tokens": 64,
+        "batch": 1024,
+        "median_tokens_per_s": 20029.64,
+        "best_tokens_per_s": 20151.1,
+        "gpu_utilization_avg_pct": 98.6,
+        "gpu_utilization_max_pct": 100
+      }
+    ]
+  },
+  "ollama_basic": {
+    "model": "smollm:135m",
+    "options": {
+      "num_predict": 32
+    },
+    "cycles": 30,
+    "warmup": 3,
+    "cold_load_ms_first_request": 75761.0,
+    "summary": {
+      "cycle_count": 30,
+      "median_tokens_per_s": 521.51,
+      "mean_tokens_per_s": 521.9,
+      "best_tokens_per_s": 589.13,
+      "median_eval_tokens": 32.0,
+      "median_wall_ms": 67.0
+    },
+    "cycle_tokens_per_s": [
+      467.0,
+      502.06,
+      514.92,
+      529.43,
+      516.41,
+      526.24,
+      515.11,
+      521.44,
+      525.82,
+      519.91,
+      553.96,
+      524.1,
+      589.13,
+      520.98,
+      523.46,
+      519.48,
+      518.28,
+      523.0,
+      521.6,
+      521.58,
+      486.51,
+      539.28,
+      519.47,
+      525.66,
+      521.66,
+      521.04,
+      525.63,
+      521.22,
+      517.91,
+      524.7
+    ],
+    "cycle_eval_counts": [
+      32,
+      32,
+      32,
+      11,
+      32,
+      32,
+      32,
+      32,
+      32,
+      32,
+      11,
+      32,
+      7,
+      32,
+      32,
+      32,
+      32,
+      32,
+      32,
+      32,
+      32,
+      18,
+      32,
+      32,
+      32,
+      32,
+      32,
+      32,
+      32,
+      32
+    ]
+  },
+  "comparison": {
+    "aggregate_peak_ratio_anynpu_over_ollama": 38.81,
+    "aggregate_peak_improvement_percent": 3780.8,
+    "single_stream_ratio_ollama_over_anynpu": 15.65,
+    "note": "AnyNPU Torch peak is batched aggregate decode throughput at batch 1024; Ollama basic is single-stream. Single-stream AnyNPU Torch is much slower because the Python decode loop is host-bound; Ollama batches internally only across parallel requests."
+  },
+  "caveats": [
+    "AnyNPU Torch backend is PyTorch/Transformers, separate from the CPU-only Rust anynpu-llm engine.",
+    "Ollama run used default/basic settings on the same T4 with only num_predict=32; some cycles stopped early at EOS (eval_count < 32) but tokens/s is decode-only.",
+    "AnyNPU Torch benchmark is decode-only tokens/s; prefill excluded from decode timing.",
+    "Batch 1024/1536 aggregate throughput requires concurrent sequences/batched decoding; it is not single-user latency.",
+    "T4 runtime is shared/cloud and clocks vary; repeated runs measured 20.0k-22.1k tok/s at batch 1024-1536."
+  ]
+}

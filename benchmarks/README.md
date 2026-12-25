@@ -1,4 +1,106 @@
-# Public benchmark result: SmolLM-135M CPU, AnyNPU vs basic Ollama
+# Public benchmark results: SmolLM-135M, AnyNPU vs basic Ollama
+
+Two machines are covered: a **Colab Tesla T4** (CUDA, PyTorch accelerator
+backend added in this change set) and the earlier **Apple M1 CPU** comparison
+(Rust `anynpu-llm` engine). Raw data and reproduction commands are below.
+
+## Colab Tesla T4 (CUDA): AnyNPU Torch backend vs basic Ollama
+
+**Headline: AnyNPU's new PyTorch accelerator backend crossed 20,000 tokens/s
+on a Tesla T4 — 20,238.96 tok/s median aggregate at batch 1024, 32 generated
+tokens, 97.0% average / 100% max GPU utilization.** Repetition checks reached
+21,885.42 (batch 1024) and 22,123.13 tok/s (batch 1536), so the result stays
+above 20k across runs. On the same T4, **basic Ollama `smollm:135m` (single
+stream, default settings, `num_predict=32`) measured 521.51 tok/s median /
+589.13 best over 30 cycles** — AnyNPU's batched aggregate is **38.8× higher**.
+
+| Metric (Tesla T4, SmolLM-135M) | AnyNPU Torch backend | Ollama basic | Ratio |
+|---|---|---|---|
+| Aggregate decode throughput (best config) | **20,238.96 tok/s** (batch 1024) | 521.51 tok/s (single-stream) | **38.8×** |
+| Best single run in sweep | 20,526.27 tok/s | 589.13 tok/s | 34.8× |
+| GPU utilization | **97.0% avg / 100% max** | single-stream | — |
+| Single-stream decode (batch 1) | 33.32 tok/s | **521.51 tok/s** | Ollama 15.7× faster |
+| Peak VRAM | 1,995 MiB (batch 1024) | ~model only | — |
+
+**Honest comparison:** AnyNPU's 20k result is *batched aggregate* throughput
+with 1,024 concurrent sequences (32 decode steps per sequence), measured
+decode-only; it is not single-user latency. On a single stream (batch 1),
+AnyNPU's Python decode loop is host-bound at ~33 tok/s while Ollama's runtime
+reaches ~522 tok/s. The fair summary is: AnyNPU now scales past 20k tok/s
+aggregate on T4 with 100% GPU utilization; Ollama is still much faster for
+single-stream requests at basic settings.
+
+Charts (rendered from [`smollm-135m-t4-colab.json`](smollm-135m-t4-colab.json)):
+
+![Colab T4: AnyNPU Torch batch scaling and GPU utilization](charts/t4_anynpu_scaling.png)
+
+![Colab T4: aggregate and single-stream comparison](charts/t4_comparison_summary.png)
+
+![Colab T4: Ollama basic 30-cycle throughput](charts/t4_ollama_cycles.png)
+
+Configuration:
+
+- Hardware: Google Colab Tesla T4 16 GB (14.56 GB reported), 2 vCPU, CUDA 13.0,
+  PyTorch 2.14.1+cu130, Transformers 5.24.1, Ollama 0.40.26 CUDA runner.
+- AnyNPU Torch backend (`anynpu.torch_llm.TorchLlmEngine`): fp16, SDPA
+  attention, `max_new_tokens=32`, `runs=2`, `warmup=2`, prompt `Hello` (token
+  id 19556), decode-only tokens/s via CUDA events; batch sweep
+  1, 8, 32, 64, 128, 256, 512, 1024, 1536. Batch 1536 measured 19,962.19 tok/s
+  in the sweep and 22,123.13 tok/s in a separate verification run.
+- Ollama: `smollm:135m` default runtime on the same T4, basic options
+  `{"num_predict": 32}` only; 30 cycles after 3 warmups; tokens/s =
+  `eval_count / eval_duration`. Some cycles stopped early at EOS
+  (`eval_count` 7–18) but decode tokens/s is still measured over generated
+  tokens.
+- Reproduce AnyNPU Torch sweep:
+
+```bash
+PYTHONPATH=src python -m anynpu llm bench /content/SmolLM-135M \
+  --backend torch --device cuda --prompt Hello \
+  --batch-sizes 1,8,32,64,128,256,512,1024,1536 \
+  --max-tokens 32 --runs 2 --warmup 2 --json > /tmp/anynpu_t4_sweep.json
+```
+
+- Reproduce Ollama basic on the same T4:
+
+```bash
+python scripts/benchmark_ollama_t4.py --ollama-model smollm:135m \
+  --prompt Hello --num-predict 32 --cycles 30 --warmup 3 \
+  --output /tmp/ollama_t4_basic.json
+```
+
+- Reproduce the combined Colab script:
+
+```bash
+PYTHONPATH=src python scripts/colab_t4_benchmark.py \
+  --model /content/SmolLM-135M --skip-cpu \
+  --gpu-batches 1,8,32,64,128,256,512,1024,1536 \
+  --gpu-max-tokens 32 --gpu-runs 2 --gpu-warmup 2 \
+  --output /tmp/t4_benchmark.json
+```
+
+- Regenerate T4 charts:
+
+```bash
+python3 scripts/plot_t4_benchmark.py \
+  --input benchmarks/smollm-135m-t4-colab.json \
+  --out-dir benchmarks/charts
+```
+
+Caveats:
+
+- The 20k number is aggregate batched decode throughput on one T4, not
+  single-stream latency and not a claim about other GPUs.
+- AnyNPU's Torch backend is PyTorch/Transformers, separate from the Rust
+  `anynpu-llm` engine (which remains CPU-only at 0.5.0).
+- Single-stream AnyNPU Torch is slower than Ollama basic (33.3 vs 521.5 tok/s);
+  the batch-1024 comparison is against Ollama's default single stream.
+- T4 runs are cloud/shared and clocks vary; repeated runs measured
+  20.0k–22.1k tok/s at batch 1024–1536.
+
+---
+
+## Apple M1 CPU: AnyNPU Rust Q4 engine vs basic Ollama
 
 **Result: in a 30-cycle counterbalanced CPU benchmark on Apple M1, AnyNPU Q4
 block-64 was ~10–12% faster than basic Ollama `smollm:135m` Q4_0 in paired
@@ -15,7 +117,7 @@ decode throughput**:
 Raw cycles, environment and configuration: [`smollm-135m-m1-cpu.json`](smollm-135m-m1-cpu.json).
 Reproduce with [`scripts/benchmark_smollm_vs_ollama.py`](../scripts/benchmark_smollm_vs_ollama.py).
 
-## Charts
+### Apple M1 CPU charts
 
 ![Cycle-by-cycle decode throughput: AnyNPU vs Ollama](charts/throughput_by_cycle.png)
 
@@ -33,7 +135,7 @@ python3 scripts/plot_smollm_benchmark.py \
   --out-dir benchmarks/charts
 ```
 
-## Configuration
+### Apple M1 CPU configuration
 
 - Machine: Apple M1, 8 GB RAM, macOS arm64, shared/background-loaded
   environment (load average ~5–6 during the 30-cycle run).
@@ -53,7 +155,7 @@ python3 scripts/plot_smollm_benchmark.py \
   speedup is the median of per-cycle AnyNPU/Ollama ratios; aggregate throughput
   is the mean across cycles.
 
-## Honest caveats
+### Apple M1 CPU honest caveats
 
 - The machine is shared: per-cycle ratios ranged from 0.649 to 1.876. A
   smaller 7-cycle run under different load measured +3.5% median, and an
@@ -65,9 +167,9 @@ python3 scripts/plot_smollm_benchmark.py \
   into repetition; `--repeat-penalty 1.1` produces coherent text. Q8/F32 are
   the quality-preserving modes.
 - Ollama ran CPU-only because Metal failed in this VM; GPU/Metal performance
-  was not measured for either runtime.
+  was not measured for either runtime on the M1 host.
 
-## Further optimization included in this result
+### Further optimization included in the M1 result
 
 After the first optimized Q4 release (~393 tok/s median vs Ollama 350 in an
 earlier alternating run), the engine gained:
@@ -82,10 +184,10 @@ earlier alternating run), the engine gained:
 - A 4-row Q4 decode path with precomputed `8 * sum(qx)` bias correction.
 
 Controlled single-thread CPU-time measurements on 128 tokens showed about a
-5% reduction versus the previous optimized build; the latest 30-cycle run
-measured AnyNPU at 441.5 tok/s aggregate vs 396.2 tok/s for Ollama.
+5% reduction versus the previous optimized build; the 30-cycle run measured
+AnyNPU at 441.5 tok/s aggregate vs 396.2 tok/s for Ollama.
 
-## Reproduce
+### Apple M1 CPU reproduce
 
 ```bash
 # 1. Build the native library

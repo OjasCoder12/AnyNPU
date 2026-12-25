@@ -170,10 +170,11 @@ core section), `__init__.py` (exports; version kept `0.5.0`).
 | Rust core workspace (all 12 crates) + C ABI + `anynpu-rs` CLI | `IMPLEMENTED AND VERIFIED` | std-only, panic isolation, 81 tests |
 | Paged KV cache, prefix caching, continuous batching, chunked prefill, streaming/cancel, sampling, repeat penalty | `IMPLEMENTED AND VERIFIED` | Rust tests + SmolLM-135M CPU run |
 | LLM Llama/Mistral/Qwen2/SmolLM CPU execution, optimized Q4/Q8 block-64 kernels, NEON SDOT, NEON activation quantization/RMSNorm, group-3 fused attention, fused projections, cached RoPE, vectorized SiLU/softmax, multithreaded worker pool | `IMPLEMENTED AND VERIFIED` on Apple M1 CPU | Rust tests + real SmolLM-135M runs; public 30-cycle benchmark 441.5 vs basic Ollama CPU 396.2 tok/s aggregate mean (+11.5%, +12.3% paired median, 22/30 wins); shared-machine load varies results |
+| PyTorch accelerator LLM backend (CUDA/MPS/CPU, batched decode, decode-only benchmarking) | `IMPLEMENTED AND VERIFIED` on Tesla T4 CUDA and CPU | Real SmolLM-135M T4 run: 20,238.96 tok/s median aggregate at batch 1024, 32 tokens, 97.0% avg / 100% max GPU utilization; basic Ollama same-T4 521.51 tok/s single-stream; CLI/tests cover CPU path |
 | Q4 quantized quality for tiny models (no repeat penalty) | `PARTIALLY IMPLEMENTED` | Q4 block-64 changes SmolLM-135M greedy output and degenerates without repeat penalty; coherent with `--repeat-penalty 1.1`; Q8 preserves coherent output |
 | HF BPE tokenizer in Rust | `PARTIALLY IMPLEMENTED` | Loaded through Python `transformers` adapter |
 | Batched/prefill optimized LLM kernels | `PARTIALLY IMPLEMENTED` | Parallel row×seq GEMV; prefill still token-by-token, no tiled batched GEMM |
-| FlashAttention, GPU/NPU LLM offload, hybrid execution, device-resident weights | `NOT IMPLEMENTED` | Explicitly reported by `anynpu llm info` |
+| Rust engine FlashAttention, GPU/NPU LLM offload, hybrid execution, device-resident weights | `NOT IMPLEMENTED` | Rust engine reports these honestly; separate `anynpu.torch_llm` provides CUDA/MPS/CPU execution |
 | GPT-2 family execution | `NOT IMPLEMENTED` | Detected, rejected with clear error |
 | Accelerator (QNN/OpenVINO/Vitis AI/NNAPI/CUDA/ROCm/DirectML/Core ML) hardware validation for new features | `IMPLEMENTED, HARDWARE VALIDATION PENDING` | Merged capability/profile/contract paths tested with simulated runtimes; Core ML EP real session/profile on `tiny_mlp` |
 | Sustained-load, multi-client concurrency and thermal/energy benchmarking | `NOT IMPLEMENTED` | Repeated short trials and power-state/workload dimensions exist; no sustained-load soak, live concurrency or energy measurement |
@@ -299,8 +300,8 @@ Environment: Apple M1, 8 GB RAM, macOS arm64, Python 3.13.1, onnxruntime
 |---|---|---|
 | Rust workspace | `cd rust && cargo test --workspace` | **81 passed, 0 failed** |
 | Rust release build | `cd rust && cargo build --release --workspace` | success (`anynpu-rs`, `libanynpu_python.dylib`) |
-| Python base suite | `PYTHONPATH=src python3 -m pytest -q` | **359 passed, 24 skipped** (skips require optional `onnx` for prepare/low-RAM/TorchScript-onnx tests) |
-| Python with optional tools installed | `PYTHONPATH=/tmp/anynpu-tools:src python3 -m pytest -q` | **383 passed** |
+| Python base suite | `PYTHONPATH=src python3 -m pytest -q` | **362 passed, 24 skipped** (skips require optional `onnx` for prepare/low-RAM/TorchScript-onnx tests) |
+| Python with optional tools installed | `PYTHONPATH=/tmp/anynpu-tools:src python3 -m pytest -q` | **386 passed** |
 | New audit/feature tests | 6 new test files | **41 passed** |
 | Lint | `ruff check src tests --select F,E9` | **All checks passed** |
 | Smoke test | `PYTHONPATH=src python3 scripts/smoke_test.py` | **20 passed, 0 failed, 1 skipped** (`onnx` not installed) |
@@ -391,15 +392,19 @@ this VM; both runtimes were CPU-only.
 ## 8. Known limitations
 
 1. **Rust LLM engine is an optimized CPU implementation, not an accelerator
-   backend.** It now uses NEON SDOT Q4/Q8 block-64 kernels, NEON activation
+   backend; a separate PyTorch accelerator backend is available.** The Rust
+   engine uses NEON SDOT Q4/Q8 block-64 kernels, NEON activation
    quantization/RMSNorm, group-3 fused attention, fused projections, cached
    RoPE, vectorized activations and a persistent worker pool (public 30-cycle
    benchmark: 441.5 vs basic Ollama CPU 396.2 tok/s aggregate mean, +11.5% /
-   +12.3% paired median, 22/30 wins; shared load varies results), but
-   still has no FlashAttention, GPU/NPU offload or device-resident weight
-   management, and prefill runs token-by-token. Q4 is lossy: on SmolLM-135M
-   greedy decoding degenerates without repeat penalty; Q8/F32 are the quality
-   references. Results vary with background system load.
+   +12.3% paired median, 22/30 wins; shared load varies results), and still
+   has no FlashAttention, GPU/NPU offload or device-resident weight
+   management, with token-by-token prefill. `anynpu.torch_llm` adds PyTorch/
+   Transformers CUDA/MPS/CPU execution (verified on Tesla T4: 20,239 tok/s
+   aggregate at batch 1024, 97–100% GPU utilization; single-stream 33.3 tok/s
+   vs Ollama 521.5). Q4 is lossy: on SmolLM-135M greedy decoding degenerates
+   without repeat penalty; Q8/F32 are the quality references. Results vary
+   with background system load.
 2. **Hugging Face BPE tokenizer is not native Rust.** Real BPE checkpoints
    rely on Python `transformers`; Rust byte/word tokenizers are limited.
 3. **GPT-2 family is detected but not executed.**

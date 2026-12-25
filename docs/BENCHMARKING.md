@@ -91,6 +91,29 @@ Apple M1 — about **32.9× faster** with the same decision (differences limited
 floating-point rounding of the mean). This is the measured speedup for the
 statistics layer; LLM CPU improvements are measured separately below.
 
+## SmolLM-135M cross-check (Colab Tesla T4, CUDA)
+
+The PyTorch accelerator backend (`anynpu.torch_llm.TorchLlmEngine`, selected by
+`anynpu llm bench --backend torch`, auto-selected on CUDA) was benchmarked on a
+Colab Tesla T4 16 GB against basic Ollama `smollm:135m` on the same GPU. AnyNPU
+ran fp16 with SDPA attention, batch sweeps and decode-only timing; Ollama ran
+with its default runtime and only `num_predict=32` set:
+
+| Runtime | Config | Median tok/s | Best tok/s | GPU util |
+|---|---|---|---|---|
+| AnyNPU Torch | batch 1024, 32 tokens, fp16 | **20,238.96** | **20,526.27** | 97.0% avg / 100% max |
+| AnyNPU Torch | batch 1536, 32 tokens | 19,962.19 | 20,013.58 | 99.8% avg / 100% max |
+| AnyNPU Torch | batch 1 (single stream) | 33.32 | 33.75 | 27.8% avg / 32% max |
+| Basic Ollama `smollm:135m` | single-stream, default runtime | 521.51 | 589.13 | — |
+
+The 20k+ figure is **batched aggregate** decode throughput, not single-stream
+latency; on a single stream Ollama basic is faster (521.5 vs 33.3 tok/s).
+Repeated AnyNPU T4 runs measured 20.0k–22.1k tok/s at batch 1024–1536. Raw
+data, full configuration, charts and reproduction are in
+[`benchmarks/README.md`](../benchmarks/README.md),
+[`benchmarks/smollm-135m-t4-colab.json`](../benchmarks/smollm-135m-t4-colab.json),
+and [`docs/COLAB_T4.md`](COLAB_T4.md).
+
 ## SmolLM-135M cross-check (CPU, Apple M1, 8 GB)
 
 A real comparison was run between Ollama and the AnyNPU Rust LLM runtime on the
