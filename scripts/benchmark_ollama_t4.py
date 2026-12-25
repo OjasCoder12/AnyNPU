@@ -85,6 +85,7 @@ def main() -> int:
         args.repeat_penalty,
     )
     load_ms = float(cold["response"].get("load_duration", 0)) / 1e6
+    options = cold["options"]
     for _ in range(max(0, int(args.warmup))):
         _ask_ollama(
             args.ollama_url,
@@ -128,7 +129,7 @@ def main() -> int:
         "benchmark": "Ollama basic generation on CUDA host",
         "model": args.ollama_model,
         "prompt": args.prompt,
-        "options": rows[0]["options"] if rows else {},
+        "options": options,
         "warmup": int(args.warmup),
         "cycles": int(args.cycles),
         "cold_load_ms": round(load_ms, 2),
