@@ -169,7 +169,7 @@ def main() -> int:
     except ImportError:
         skip("torchscript universal path", "PyTorch not installed")
 
-    # Optional: model preparation
+    # Optional: model preparation + low-RAM staging
     try:
         import onnx  # type: ignore
         import onnxruntime.quantization  # type: ignore  # noqa: F401
@@ -179,15 +179,82 @@ def main() -> int:
             ["prepare", tiny, "-o", str(prepared), "--format", "qdq", "--samples", "4", "--json"]
         )
         check("anynpu prepare (qdq)", code == 0 and json.loads(out)["quantized"] is True and prepared.is_file())
-    except ImportError:
-        skip("anynpu prepare", "onnx package not installed")
 
-    # Optional: training demo + head training
+        plan_dir = Path(temp.name) / "tiny.lowram"
+        code, out = run_cli(
+            ["lowram", "prepare", tiny, "-o", str(plan_dir), "--stage-bytes", "300", "--json"]
+        )
+        plan_payload = json.loads(out) if code == 0 else {}
+        check(
+            "anynpu lowram prepare",
+            code == 0 and plan_payload.get("stage_count", 0) >= 2 and plan_payload.get("format") == "anynpu-lowram-plan-v1",
+        )
+        code, out = run_cli(["lowram", "info", str(plan_dir), "--json"])
+        check("anynpu lowram info", code == 0 and json.loads(out)["stage_count"] >= 2)
+        code, out = run_cli(
+            ["run", str(plan_dir), "--provider", "cpu", "--input", "input=[[1,2,3,4,5,6,7,8]]", "--json"]
+        )
+        low_payload = json.loads(out) if code == 0 else {}
+        check(
+            "anynpu run low-RAM plan",
+            code == 0
+            and low_payload.get("low_memory", {}).get("mode") == "low-memory-staged"
+            and low_payload.get("low_memory", {}).get("peak_loaded_stages") == 1,
+        )
+        code, out = run_cli(
+            [
+                "infer",
+                tiny,
+                "--provider",
+                "cpu",
+                "--low-memory",
+                "--stage-mb",
+                "0.0003",
+                "--input",
+                "input=[[1,2,3,4,5,6,7,8]]",
+                "--json",
+            ]
+        )
+        check(
+            "anynpu infer --low-memory",
+            code == 0 and json.loads(out).get("low_memory", {}).get("mode") == "low-memory-staged",
+        )
+    except ImportError:
+        skip("anynpu prepare + lowram", "onnx package not installed")
+
+    # Optional: training demo, Adaptive Training Engine search + head training
     try:
         import torch  # noqa: F401
 
         code, out = run_cli(["train", "--demo", "--device", "cpu", "--epochs", "2", "--steps", "2", "--json"])
         check("anynpu train --demo", code == 0 and json.loads(out)["total_steps"] == 4)
+        code, out = run_cli(
+            [
+                "train",
+                "--demo",
+                "--device",
+                "cpu",
+                "--epochs",
+                "1",
+                "--steps",
+                "1",
+                "--trials",
+                "8",
+                "--trial-steps",
+                "1",
+                "--finalist-steps",
+                "1",
+                "--json",
+            ]
+        )
+        tuned_payload = json.loads(out) if code == 0 else {}
+        check(
+            "anynpu train --demo --trials (Adaptive Training Engine)",
+            code == 0
+            and tuned_payload.get("autotune", {}).get("trials_requested") == 8
+            and tuned_payload.get("autotune", {}).get("trials_evaluated", 0) >= 1
+            and bool(tuned_payload.get("autotune", {}).get("bottleneck")),
+        )
         code, out = run_cli(["train-head", "--demo", "--provider", "cpu", "--epochs", "10", "--json"])
         check("anynpu train-head --demo", code == 0 and json.loads(out)["extraction"]["samples"] == 384)
     except ImportError:

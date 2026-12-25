@@ -10,6 +10,9 @@ formats. AnyNPU handles both sides:
 - **`anynpu import`** turns models into portable **AnyNPU bundles**, and can
   convert Hugging Face and TorchScript models to ONNX so they join the full
   NPU pipeline (`run`, `bench`, `tune`, `serve`, `prepare`).
+- **Low-RAM staged execution** (`--low-memory` / `AutoModel.load(..., low_memory=True)`)
+  splits ONNX models into disk-backed stages and loads one part at a time; see
+  [LOWRAM.md](LOWRAM.md).
 
 ## Format support matrix
 
@@ -31,6 +34,7 @@ Optional extras:
 pip install -e ".[hf]"          # transformers + huggingface-hub + torch (pipelines, TorchScript, HF downloads)
 pip install -e ".[sklearn]"     # scikit-learn + joblib
 pip install -e ".[prepare]"     # onnx (shape fixing, quantization, TorchScript→ONNX export)
+pip install -e ".[lowram]"      # onnx (low-RAM staged ONNX execution)
 pip install -e ".[hf,prepare]"  # pipeline support + ONNX conversion
 ```
 
@@ -52,7 +56,7 @@ references:
   "task": null,
   "source": "hf:org/resnet50-onnx",
   "created_at": "2026-01-01T00:00:00+00:00",
-  "anynpu_version": "0.4.0",
+  "anynpu_version": "0.5.0",
   "inputs": [{"name": "input", "shape": [1, 3, 224, 224], "type": "tensor(float)"}],
   "outputs": [{"name": "logits", "shape": [1, 1000], "type": "tensor(float)"}],
   "notes": ["..."]

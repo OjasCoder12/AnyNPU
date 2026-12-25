@@ -24,10 +24,12 @@ from .head_training import (
     train_linear_head,
 )
 from .importer import import_model
+from .lowram import load_lowram_plan, prepare_lowram
 from .models import BenchmarkResult
 from .prepare import prepare_model
 from .server import NPUServer, NPUService, parse_model_specs
 from .training import (
+    acceleration_report,
     run_training_demo,
     run_training_script,
     training_report,
@@ -195,6 +197,29 @@ def _render_benchmark_table(results: Sequence[BenchmarkResult]) -> str:
     return table
 
 
+def _format_bytes(value: Any) -> str:
+    try:
+        size = float(value)
+    except (TypeError, ValueError):
+        return "n/a"
+    if size < 1024:
+        return f"{int(size)} B"
+    for unit in ("KiB", "MiB", "GiB"):
+        size /= 1024.0
+        if size < 1024 or unit == "GiB":
+            return f"{size:.1f} {unit}"
+    return f"{size:.1f} GiB"
+
+
+def _lowram_line(stats: Dict[str, Any]) -> str:
+    return (
+        f"Low-RAM: {stats.get('stage_count')} stage(s) | peak loaded "
+        f"{_format_bytes(stats.get('peak_loaded_bytes'))} of {_format_bytes(stats.get('total_size_bytes'))} | "
+        f"{stats.get('stage_loads')} stage load(s), {stats.get('stage_unloads')} unload(s), "
+        f"{stats.get('cache_hits')} cache hit(s)"
+    )
+
+
 def _attempts_lines(attempts: Sequence[Any]) -> List[str]:
     lines: List[str] = []
     for attempt in attempts:
@@ -359,6 +384,10 @@ def cmd_run(args: argparse.Namespace) -> int:
         provider_options=options or None,
         allow_fallback=not args.no_fallback,
         strict_npu=args.strict_npu,
+        low_memory=bool(args.low_memory),
+        stage_mb=float(args.stage_mb),
+        memory_budget_mb=args.memory_budget_mb,
+        max_loaded_stages=args.max_loaded_stages,
     )
     feeds, random_names = build_feeds(
         bundle,
@@ -368,6 +397,7 @@ def cmd_run(args: argparse.Namespace) -> int:
     )
     outputs = driver.run_once(bundle, feeds)
     summaries = summarize_outputs(outputs, bundle)
+    lowram_stats = bundle.session.stats() if getattr(bundle.session, "is_lowram", False) else None
     saved_path: Optional[str] = None
     if args.output:
         out_path = Path(args.output)
@@ -398,6 +428,8 @@ def cmd_run(args: argparse.Namespace) -> int:
         "outputs": summaries,
         "saved_output": saved_path,
     }
+    if lowram_stats is not None:
+        payload["low_memory"] = lowram_stats
     if args.json:
         print(json_dumps(payload))
         return 0
@@ -408,6 +440,8 @@ def cmd_run(args: argparse.Namespace) -> int:
         f"(EP: {bundle.ep_name}, in use: {', '.join(bundle.ep_used) or 'unknown'})"
     )
     print(f"Mode: {bundle.session_mode} | loaded in {format_ms(bundle.load_ms)}")
+    if lowram_stats is not None:
+        print(_lowram_line(lowram_stats))
     if bundle.cache_retry:
         print("Note: the provider rejected cache options; the session was created without provider cache.")
     if tuned_preference:
@@ -571,6 +605,13 @@ def cmd_train(args: argparse.Namespace) -> int:
             steps_per_epoch=args.steps,
             batch_size=args.batch_size_train,
             verbose=not args.json,
+            trials=args.trials,
+            search_budget_s=args.search_budget,
+            trial_steps=args.trial_steps,
+            finalist_steps=args.finalist_steps,
+            policy_path=args.policy,
+            save_policy_path=args.save_policy,
+            search_report_path=args.search_report,
         )
         if args.json:
             print(json_dumps(result.to_dict()))
@@ -580,8 +621,12 @@ def cmd_train(args: argparse.Namespace) -> int:
                 f"Demo result: {result.device_id} ({result.device_name}) | "
                 f"loss {result.initial_loss:.4f} -> {result.final_loss:.4f} | "
                 f"val accuracy {result.val_accuracy * 100:.1f}% | {result.total_steps} steps | "
-                f"{result.elapsed_s:.2f}s ({result.samples_per_s:.0f} samples/s)"
+                f"{result.elapsed_s:.2f}s ({result.samples_per_s:.0f} samples/s) | policy {result.policy_label}"
             )
+            if result.saved_policy:
+                print(f"Saved policy: {result.saved_policy}")
+            if result.search_report:
+                print(f"Search report: {result.search_report}")
             if result.kind != "npu":
                 print(
                     "Note: this demo ran on the best available PyTorch device, which is not an NPU. "
@@ -593,8 +638,17 @@ def cmd_train(args: argparse.Namespace) -> int:
         code = run_training_script(args.script, args.script_args, requested_device=args.device)
         return int(code)
     report = training_report()
+    acceleration: Optional[Dict[str, Any]] = None
+    if report.torch_available:
+        try:
+            acceleration = acceleration_report(requested_device=args.device)
+        except Exception:
+            acceleration = None
     if args.json:
-        print(json_dumps(report.to_dict()))
+        payload = report.to_dict()
+        if acceleration is not None:
+            payload["acceleration"] = acceleration
+        print(json_dumps(payload))
         return 0
     if not report.torch_available:
         for note in report.notes:
@@ -615,7 +669,29 @@ def cmd_train(args: argparse.Namespace) -> int:
     print(format_table(["Device", "Kind", "Status", "Backend", "Name / reason"], rows))
     for note in report.notes:
         print(f"note: {note}")
-    print("\nRun `anynpu train --demo` for a built-in training test, or `anynpu train script.py`.")
+    if acceleration is not None:
+        precisions = "/".join(acceleration.get("precision_options") or [])
+        flags = []
+        for key, label in (
+            ("supports_fused_optimizer", "fused AdamW"),
+            ("supports_optimizer_foreach", "foreach AdamW"),
+            ("supports_tf32", "TF32"),
+            ("supports_mkldnn_control", "oneDNN toggle"),
+            ("supports_channels_last", "channels_last"),
+            ("supports_compile", "torch.compile"),
+            ("supports_grad_scaler", "GradScaler"),
+        ):
+            flags.append(f"{label}={'yes' if acceleration.get(key) else 'no'}")
+        print(
+            f"Acceleration ({acceleration.get('device_id')}): precision={precisions} | "
+            f"threads={acceleration.get('cpu_threads')} "
+            f"(logical {acceleration.get('logical_cores')}, physical {acceleration.get('physical_cores')}) | "
+            + " | ".join(flags)
+        )
+    print(
+        "\nRun `anynpu train --demo` for a built-in training test, "
+        "`anynpu train --demo --trials 100` to search acceleration policies, or `anynpu train script.py`."
+    )
     return 0
 
 
@@ -861,6 +937,10 @@ def cmd_infer(args: argparse.Namespace) -> int:
         cache_dir=cache_dir,
         provider_options=options or None,
         strict_npu=args.strict_npu,
+        low_memory=bool(args.low_memory),
+        stage_mb=float(args.stage_mb),
+        memory_budget_mb=args.memory_budget_mb,
+        max_loaded_stages=args.max_loaded_stages,
     )
     desc = model.describe()
     framework = desc["framework"]
@@ -980,11 +1060,63 @@ def cmd_infer(args: argparse.Namespace) -> int:
             f"Provider: {provider_info.get('id')} ({provider_info.get('tier')}) | "
             f"EPs in use: {', '.join(provider_info.get('ep_used') or []) or 'unknown'}"
         )
+    lowram_info = desc.get("low_memory")
+    if isinstance(lowram_info, dict):
+        print(_lowram_line(lowram_info))
     if payload.get("random_inputs"):
         print("Synthetic random inputs used for: " + ", ".join(payload["random_inputs"]))
     print("Outputs:")
     rendered = json.dumps(payload.get("outputs"), indent=2, ensure_ascii=False, default=str)
     print(rendered if len(rendered) <= 6000 else rendered[:6000] + "\n... (truncated; use --json for full output)")
+    return 0
+
+
+def cmd_lowram(args: argparse.Namespace) -> int:
+    """Prepare or inspect low-RAM disk-backed ONNX plans."""
+    action = getattr(args, "lowram_action", None)
+    if action == "prepare":
+        plan = prepare_lowram(
+            args.model,
+            args.output,
+            stage_mb=args.stage_mb,
+            stage_bytes=args.stage_bytes,
+            max_nodes_per_stage=args.max_nodes_per_stage,
+            force=args.force,
+        )
+    elif action == "info":
+        plan = load_lowram_plan(args.plan)
+    else:
+        raise ValueError("Use `anynpu lowram prepare MODEL -o DIR` or `anynpu lowram info PLAN`.")
+    if args.json:
+        print(json_dumps(plan.to_dict(include_directory=True)))
+        return 0
+    print(f"Low-RAM plan: {plan.directory}")
+    print(
+        f"Model: {plan.name} | stages: {plan.stage_count} | budget/stage: {_format_bytes(plan.stage_bytes)} | "
+        f"total weights: {_format_bytes(plan.total_weight_bytes)} | total stage size: {_format_bytes(plan.total_size_bytes)}"
+    )
+    rows = []
+    for stage in plan.stages:
+        rows.append(
+            [
+                str(stage.index),
+                str(stage.node_count),
+                _format_bytes(stage.weight_bytes),
+                _format_bytes(stage.size_bytes),
+                ",".join(stage.inputs) or "-",
+                ",".join(stage.outputs) or "-",
+            ]
+        )
+    print(format_table(["Stage", "Nodes", "Weights", "File", "Inputs", "Outputs"], rows))
+    print("Model inputs: " + (", ".join(plan.input_names) or "-"))
+    print("Model outputs: " + (", ".join(plan.output_names) or "-"))
+    for note in plan.notes:
+        print(f"note: {note}")
+    if action == "prepare":
+        print(
+            f"Next: anynpu run {plan.directory} --provider cpu "
+            f"(or anynpu run MODEL --low-memory; stages load on demand, one at a time by default)."
+        )
     return 0
 
 
@@ -1234,6 +1366,14 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--proba", action="store_true", help="scikit-learn models: return predict_proba instead of predict.")
     p.add_argument("--seed", type=int, default=0, help="ONNX models: random seed when generating missing inputs.")
     p.add_argument("--batch-size", type=int, default=None, help="ONNX models: batch size for dynamic first dimensions.")
+    p.add_argument(
+        "--low-memory",
+        action="store_true",
+        help="ONNX models: stage the model on disk and load only the needed part into RAM at a time.",
+    )
+    p.add_argument("--stage-mb", type=float, default=64.0, help="Low-RAM: target stage weight budget in MiB (default: 64).")
+    p.add_argument("--memory-budget-mb", type=float, default=None, help="Low-RAM: cache cap for loaded stages in MiB.")
+    p.add_argument("--max-loaded-stages", type=int, default=None, help="Low-RAM: maximum stage sessions kept loaded.")
     p.add_argument("--json", action="store_true", help="Emit machine-readable JSON.")
     p.set_defaults(func=cmd_infer)
 
@@ -1300,8 +1440,36 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--output", "-o", default=None, help="Save outputs to an .npz file.")
     p.add_argument("--no-fallback", action="store_true", help="Do not fall back if the selected provider fails.")
     p.add_argument("--no-tune", action="store_true", help="Ignore the tuning cache preference for this run.")
+    p.add_argument(
+        "--low-memory",
+        action="store_true",
+        help="Run with disk-backed stages: only the stage being executed is loaded into RAM.",
+    )
+    p.add_argument("--stage-mb", type=float, default=64.0, help="Low-RAM: target stage weight budget in MiB (default: 64).")
+    p.add_argument("--memory-budget-mb", type=float, default=None, help="Low-RAM: cache cap for loaded stages in MiB.")
+    p.add_argument("--max-loaded-stages", type=int, default=None, help="Low-RAM: maximum stage sessions kept loaded.")
     _add_common_run_args(p)
     p.set_defaults(func=cmd_run)
+
+    p = sub.add_parser(
+        "lowram",
+        help="Prepare/inspect low-RAM staged ONNX plans (weights stay on disk, one stage loads at a time).",
+    )
+    lowram_sub = p.add_subparsers(dest="lowram_action")
+    lp = lowram_sub.add_parser("prepare", help="Split an ONNX model (or ONNX bundle) into disk-backed stages.")
+    lp.add_argument("model", help="Path to an .onnx model or ONNX AnyNPU bundle.")
+    lp.add_argument("--output", "-o", default=None, help="Plan directory (default: MODEL.lowram next to the model).")
+    lp.add_argument("--stage-mb", type=float, default=64.0, help="Target stage weight budget in MiB (default: 64).")
+    lp.add_argument("--stage-bytes", type=int, default=None, help="Exact stage byte budget (overrides --stage-mb).")
+    lp.add_argument("--max-nodes-per-stage", type=int, default=None, help="Also cut after this many nodes per stage.")
+    lp.add_argument("--force", action="store_true", help="Replace an existing plan.")
+    lp.add_argument("--json", action="store_true", help="Emit machine-readable JSON.")
+    lp.set_defaults(func=cmd_lowram)
+    li = lowram_sub.add_parser("info", help="Show stages, sizes and metadata of a low-RAM plan.")
+    li.add_argument("plan", help="Low-RAM plan directory.")
+    li.add_argument("--json", action="store_true", help="Emit machine-readable JSON.")
+    li.set_defaults(func=cmd_lowram)
+    p.set_defaults(func=cmd_lowram)
 
     p = sub.add_parser("bench", help="Benchmark NPU/GPU/CPU providers on a model and verify parity.")
     p.add_argument("model", help="Path to an .onnx model.")
@@ -1333,6 +1501,23 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--epochs", type=int, default=12, help="Demo epochs (default: 12).")
     p.add_argument("--steps", type=int, default=8, help="Demo steps per epoch (default: 8).")
     p.add_argument("--batch-size", dest="batch_size_train", type=int, default=64, help="Demo batch size (default: 64).")
+    p.add_argument(
+        "--trials",
+        type=int,
+        default=0,
+        help="Search up to N acceleration policies before the demo trains (e.g. 100). 0 uses the heuristic policy.",
+    )
+    p.add_argument("--search-budget", type=float, default=None, help="Optional time budget in seconds for policy search.")
+    p.add_argument("--trial-steps", type=int, default=2, help="Optimizer steps per screening trial (default: 2).")
+    p.add_argument(
+        "--finalist-steps",
+        type=int,
+        default=6,
+        help="Optimizer steps per finalist re-measurement (default: 6).",
+    )
+    p.add_argument("--policy", default=None, metavar="FILE", help="Reuse a saved acceleration policy JSON.")
+    p.add_argument("--save-policy", default=None, metavar="FILE", help="Write the selected acceleration policy JSON.")
+    p.add_argument("--search-report", default=None, metavar="FILE", help="Write a full autotune search report JSON.")
     p.add_argument("--json", action="store_true", help="Emit machine-readable JSON (demo/training report).")
     p.add_argument("script", nargs="?", default=None, help="PyTorch training script to run.")
     p.add_argument("script_args", nargs=argparse.REMAINDER, help="Arguments passed to the training script.")

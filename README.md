@@ -9,6 +9,8 @@ AnyNPU sits between your models and every vendor NPU stack, and makes them behav
 - **Creates configured sessions** with NPU-specific performance options, then falls back cleanly to GPU or CPU if the NPU rejects a model.
 - **Measures instead of guessing**: `anynpu bench` compares every usable provider against CPU and checks numerical parity; `anynpu tune` caches the fastest *correct* provider for each model, machine and performance mode.
 - **Bridges training** to accelerator-aware PyTorch devices (native NPU plugins first, then GPU/MPS/CPU), with a built-in training demo and script runner.
+- **Optimizes training, not just picks a device**: the **Adaptive Training Engine** profiles the device, measures up to 100 GPU/CPU acceleration policies (mixed precision, micro-batch × gradient accumulation, threads, fused/foreach AdamW, TF32/oneDNN, channels_last, compile), diagnoses the bottleneck and trains with the winning measured policy — with saved/reusable policies and explainable reports ([docs/TRAINING_ENGINE.md](docs/TRAINING_ENGINE.md)).
+- **Runs large models with low RAM**: `--low-memory` splits ONNX models into disk-backed stages and loads only the part being executed into RAM, with an LRU stage cache, memory budget and intermediate activation release ([docs/LOWRAM.md](docs/LOWRAM.md)).
 - **Trains on NPUs that cannot backpropagate** with frozen-backbone linear probing: `anynpu train-head` extracts features on any NPU provider and trains a portable classifier head on CPU.
 - **Serves the NPU to any process** with a persistent warm-session HTTP server: `anynpu serve` keeps compiled sessions in memory, exposes a JSON/NPZ API, token auth, LRU cache, health/status metrics, and falls back/serialises safely.
 - **Makes models NPU-ready** with `anynpu prepare`: static shape fixing and QDQ/dynamic quantization with synthetic or real calibration data.
@@ -39,6 +41,7 @@ pip install -e ".[ort]"
 
 anynpu doctor            # what NPU/runtime/training device does this PC have?
 anynpu train --demo      # built-in PyTorch training test on the best device
+anynpu train --demo --trials 100   # search+measure 100 acceleration policies, then train
 anynpu train-head --demo # train a classifier head on NPU-extracted features (linear probing)
 anynpu demo              # benchmark the bundled tiny model on every usable provider
 ```
@@ -53,6 +56,12 @@ anynpu run     model.npu.onnx --input x=@input.npy --output result.npz
 
 # Persistent local API: warm sessions + JSON/NPZ for any language
 anynpu serve model=model.npu.onnx --cache --preload
+
+# Large model on a small-RAM machine: weights stay in disk-backed stages,
+# only the stage being executed is loaded into RAM
+anynpu lowram prepare model.npu.onnx -o model.lowram --stage-mb 64
+anynpu run model.lowram --provider qnn
+anynpu run model.npu.onnx --low-memory --memory-budget-mb 256
 ```
 
 Any model family, one interface:
@@ -89,6 +98,8 @@ anynpu infer clf.anynpu '[[0,0],[3,3]]' --proba
 | **Model preparation** | `anynpu prepare` fixes dynamic shapes, QDQ-quantizes with uint8/uint16 activations and real or synthetic calibration data, and validates the result. See [docs/PREPARE.md](docs/PREPARE.md). |
 | **Any model family** | `anynpu import` / `anynpu infer` and `AutoModel` cover ONNX and ONNX bundles, Hugging Face Transformers pipelines, TorchScript and scikit-learn. Convert TorchScript/Hugging Face models to ONNX bundles when you want full NPU execution-provider execution. See [docs/UNIVERSAL.md](docs/UNIVERSAL.md). |
 | **Training built in** | `anynpu train` discovers native PyTorch NPU plugins (`torch_npu`, `torch_mlu`, Habana HPU) before CUDA / XPU / MPS / DirectML / CPU, runs a real training demo, and runs your training scripts with the chosen device exported. |
+| **Adaptive Training Engine** | Profiles the device (bf16/fp16, TF32, fused/foreach AdamW, threads, oneDNN, channels_last, compile), searches up to 100 policies for the fastest measured optimizer step (successive-halving screen + finalist re-measurement), explains the bottleneck, and executes with AMP, gradient accumulation, clipping and resumable checkpoints. Policies and search reports are saved as JSON. See [docs/TRAINING_ENGINE.md](docs/TRAINING_ENGINE.md). |
+| **Low-RAM staged inference** | `anynpu lowram prepare` splits an ONNX model into disk-backed stage files. At run time only the stage being executed is loaded (default one-stage LRU cache), intermediate activations are freed after their last consumer, and `--memory-budget-mb` / `--max-loaded-stages` trade RAM for fewer reloads. Works through `run`, `infer`, `AutoModel` and `NPUDriver`. See [docs/LOWRAM.md](docs/LOWRAM.md). |
 | **Training on inference-only NPUs** | `anynpu train-head` freezes an ONNX backbone, extracts features on the NPU (Core ML, QNN, OpenVINO, Vitis AI, CUDA, ...), trains a linear head on CPU and saves a portable `.npz` head. |
 | **Extensible** | Register new ONNX Runtime EPs, or publish them through the `anynpu.providers` entry-point group. |
 | **Scriptable** | Every command supports `--json`; every error is structured; all core APIs are importable Python. |
@@ -142,6 +153,7 @@ Requirements: Python ≥ 3.9, NumPy. Choose **one** inference extra:
 | `.[directml]` | `onnxruntime-directml` | Windows GPU fallback. |
 | `.[cuda]` | `onnxruntime-gpu` | NVIDIA GPU fallback. |
 | `.[prepare]` | `onnx` | Model shape fixing and quantization for `anynpu prepare`, plus TorchScript→ONNX import. Combine it with your inference extra, e.g. `pip install -e ".[coreml,prepare]"`. |
+| `.[lowram]` | `onnx` | Low-RAM staged ONNX preparation (`anynpu lowram prepare`, `run/infer --low-memory`). Combine with your inference extra, e.g. `pip install -e ".[coreml,lowram]"`. |
 | `.[hf]` | `transformers`, `huggingface-hub`, `torch` | Hugging Face pipeline inference (`anynpu infer`), HF repo ONNX downloads and TorchScript inference. Hugging Face → ONNX export additionally needs `optimum[exporters]`. |
 | `.[sklearn]` | `scikit-learn`, `joblib` | scikit-learn / joblib model bundles and inference. |
 | `.[train]` | `torch` | Adds PyTorch for `anynpu train` if it is not already installed. |
@@ -168,14 +180,16 @@ All commands accept `--json` where noted and print plain, script-friendly text o
 | `anynpu infer MODEL [INPUTS...] [options]` | Universal inference: ONNX/bundles (NPU driver), Hugging Face pipelines (text/vision/audio), TorchScript, scikit-learn (with `--proba`). |
 | `anynpu prepare MODEL -o OUT.onnx [--format qdq\|dynamic\|none]` | Make a model NPU-ready: fix dynamic shapes (`--batch-size`, `--shape`) and/or QDQ-quantize with `--calibration` or synthetic data. |
 | `anynpu serve [NAME=]MODEL [...] [options]` | Run the persistent local NPU HTTP server with warm sessions, token auth and JSON/NPZ API. |
-| `anynpu run MODEL [options]` | Run inference on the best provider with fallback and tuning-cache support. |
+| `anynpu run MODEL [options]` | Run inference on the best provider with fallback and tuning-cache support. `--low-memory [--stage-mb N] [--memory-budget-mb N] [--max-loaded-stages N]` stages the model on disk and loads only the needed part. |
+| `anynpu lowram prepare MODEL [-o DIR] [--stage-mb N] [--stage-bytes N]` | Split an ONNX model/bundle into disk-backed stage files for low-RAM execution (needs `onnx`). |
+| `anynpu lowram info PLAN [--json]` | Show stages, sizes, inputs/outputs and notes of a low-RAM plan. |
 | `anynpu bench MODEL [options]` | Benchmark all usable providers (plus CPU baseline), verify outputs against CPU, report speedups. |
 | `anynpu tune MODEL [options]` | Benchmark, choose the fastest correct provider, and write the tuning cache. |
 | `anynpu tuning [--clear] [--json]` | Show or clear cached tuning winners. |
 | `anynpu demo [options]` | Benchmark the bundled tiny MLP on this machine. |
-| `anynpu train --demo` | Run the built-in synthetic training demo on the best training device. |
+| `anynpu train --demo [--trials N]` | Run the built-in synthetic training demo on the best training device. `--trials N` searches up to N acceleration policies, explains the bottleneck, and trains with the fastest measured one. |
 | `anynpu train [--device D] SCRIPT [script args...]` | Run a PyTorch training script with the selected device exported. Arguments after `SCRIPT` go to the script; put AnyNPU options before it. |
-| `anynpu train [--json]` | Show the training capability report. |
+| `anynpu train [--json]` | Show the training capability report, including acceleration capabilities of the selected device. |
 | `anynpu train-head MODEL DATA.npz [-o head.npz]` | Frozen-backbone training: extract features on the NPU, train a linear head on CPU (dataset `.npz` with `X` and `y`). |
 | `anynpu train-head --demo` | Same pipeline with the bundled feature extractor and synthetic data. |
 
@@ -193,7 +207,7 @@ Common inference options:
 --json                  machine-readable output, including fallback attempts
 ```
 
-`run` and `bench`/`tune` also accept `--atol` / `--rtol` (parity tolerances, default `0.01`), `--seed` and `--batch-size` for synthetic inputs. `bench` and `tune` accept `--runs` and `--warmup`; `run` accepts repeated `--input NAME=VALUE` and `--output FILE.npz`.
+`run` and `bench`/`tune` also accept `--atol` / `--rtol` (parity tolerances, default `0.01`), `--seed` and `--batch-size` for synthetic inputs. `bench` and `tune` accept `--runs` and `--warmup`; `run` accepts repeated `--input NAME=VALUE`, `--output FILE.npz` and the `--low-memory` options above. `infer` accepts `--low-memory [--stage-mb N] [--memory-budget-mb N] [--max-loaded-stages N]` for ONNX models.
 
 ### Running models
 
@@ -419,6 +433,88 @@ Head: 60 epochs | loss 0.6931 -> 0.1173 | train accuracy 98.4% | val accuracy 94
 
 This is **training of the head** with NPU-accelerated feature extraction — standard linear probing / transfer learning. It is not end-to-end backpropagation through the NPU. For end-to-end training, use `anynpu train` with a vendor PyTorch NPU plugin where available.
 
+### Adaptive Training Engine (GPU/CPU acceleration search)
+
+Picking a device is only the first step. `anynpu train --demo --trials N` runs an
+explainable optimisation loop before training:
+
+1. **Profile** the selected device: supported precisions (fp32/bf16/fp16),
+   CUDA TF32 flags, fused/foreach AdamW, CPU thread counts, oneDNN toggle,
+   channels_last and `torch.compile`.
+2. **Generate** up to N distinct acceleration policies at a fixed effective
+   batch: micro-batch × gradient-accumulation splits (e.g. 64×1 … 4×16),
+   optimizer modes, CPU threads, TF32, fp16 reduction and memory layout.
+3. **Search** with a successive-halving style loop: measure a baseline, screen
+   every candidate with warmup + short steps, then re-measure the best
+   finalists. A searched policy replaces the baseline only if it is more than
+   0.5% faster in median optimizer-step time.
+4. **Diagnose** the bottleneck from measured evidence (`compute-precision`,
+   `optimizer-overhead`, `cpu-thread-scaling`, `step-granularity`,
+   `cpu-kernel-library`, `matmul-tf32`, `fp16-reduction`, `memory-layout`,
+   `kernel-fusion`, `multi-factor`, `baseline-optimal`) with findings and
+   recommendations.
+5. **Execute** with `AcceleratedTrainer`: autocast bf16/fp16 (+ GradScaler for
+   CUDA fp16), gradient accumulation, gradient clipping, optimizer modes, and
+   checkpoint/resume that restores the data-stream position.
+
+```bash
+anynpu train --demo --trials 100 --save-policy policy.json --search-report report.json
+anynpu train --demo --policy policy.json      # reuse a saved policy
+anynpu train --json --device cpu              # acceleration capability report
+```
+
+On the development Apple Silicon CPU, the 100-trial demo evaluated 100/100
+policies, selected `fp32,mb64x1,opt=fused,threads=1`, and improved median
+optimizer-step time from 0.533 ms to 0.199 ms (2.68x) with the bottleneck
+reported as `multi-factor` (fused AdamW + CPU threads). Timings vary by machine.
+Full architecture, Python API, file formats and verification limits are in
+[docs/TRAINING_ENGINE.md](docs/TRAINING_ENGINE.md).
+
+---
+
+## Low-RAM staged execution
+
+Large models do not have to fit in RAM as a whole. With `--low-memory`,
+AnyNPU splits an ONNX graph into **disk-backed stages** (each stage file holds
+only its nodes and weights) and executes them one by one:
+
+- **Only the needed part is loaded**: the default cache keeps one stage session
+  in RAM at a time; `--memory-budget-mb` or `--max-loaded-stages` can keep more
+  when RAM allows.
+- **Activations are released**: intermediate tensors are freed after their last
+  consumer stage instead of being kept for the whole model.
+- **Works with every provider**: each stage is a normal ONNX model executed
+  through the usual `NPUDriver` selection/fallback/cache path, so QNN, OpenVINO,
+  Core ML, Vitis AI, CUDA and CPU are all supported.
+- **Plan auto-cache**: `--low-memory` prepares and reuses a plan under
+  `~/.anynpu/lowram/<model>-<hash>/`; `anynpu lowram prepare` writes one to an
+  explicit directory that can be run directly (`anynpu run model.lowram`).
+
+```bash
+pip install -e ".[lowram,coreml]"                    # onnx needed for preparation
+anynpu lowram prepare model.onnx -o model.lowram --stage-mb 64
+anynpu lowram info model.lowram
+anynpu run model.lowram --provider qnn
+anynpu run model.onnx --low-memory --memory-budget-mb 256
+anynpu infer model.onnx --low-memory --provider cpu
+```
+
+```python
+from anynpu import AutoModel, NPUDriver, prepare_lowram
+
+plan = prepare_lowram("model.onnx", "model.lowram", stage_mb=64)
+driver = NPUDriver()
+bundle = driver.create_session("model.lowram", provider="cpu")
+outputs = bundle.run({"input": x})
+print(bundle.session.stats())   # stage_count, peak_loaded_bytes, stage_loads, cache_hits
+
+model = AutoModel.load("model.onnx", low_memory=True, provider="cpu",
+                       stage_mb=64, memory_budget_mb=256)
+```
+
+Mechanism, plan format, memory accounting, measured fixture checks and limits
+are documented in [docs/LOWRAM.md](docs/LOWRAM.md).
+
 ---
 
 ## Python API
@@ -615,7 +711,9 @@ Provider options can also be passed programmatically via `create_session(..., pr
 - **QNN context caching is automated but unverified on physical Snapdragon hardware here.** With `--cache`, the QNN context model is generated/embedded and reused on the next session; it is exercised by simulated-runtime tests. Override with `--provider-option ep.context_enable=...` if your QNN build behaves differently.
 - **Server scope.** `anynpu serve` serialises accelerator jobs through one lock (one NPU job at a time), has no built-in TLS, and accepts JSON inputs (use NPZ responses for large outputs). Use one server per device for multi-NPU hosts, a TLS reverse proxy for remote access, and a bearer token for anything beyond loopback.
 - **Preparation needs `onnx` and real calibration for accuracy.** Synthetic calibration only smoke-tests the pipeline; compare prepared-model outputs with the original float model on your validation set to measure quantization accuracy, and use `anynpu bench` with suitable `--atol/--rtol` to verify provider parity. Dynamic quantization is not QDQ and is not a full NPU acceleration path.
-- **Testing scope.** End-to-end tests in this repository run on an Apple Silicon Mac with real ONNX Runtime CPU + Core ML, real PyTorch CPU, real TorchScript, real scikit-learn and real local Hugging Face pipelines; `prepare`/TorchScript→ONNX tests require the optional `onnx` package. The server and preparation pipelines are tested over real HTTP/ONNX files locally. Qualcomm, Intel, AMD, Android, CUDA and other vendor paths follow the official EP contracts and are covered by unit tests with simulated runtimes, not by physical hardware in CI. Please report the exact `anynpu doctor --json` output with any vendor-specific issue.
+- **Low-RAM staging is ONNX-only and trades disk/latency for RAM.** `anynpu lowram prepare` loads the whole ONNX model transiently and writes a second copy of the weights as stage files; the default one-stage cache reloads stages on each transition. `bench`/`tune` create provider sessions directly and expect the source ONNX model/bundle, not a low-RAM plan. Scikit-learn uses joblib memory-mapping best-effort; Hugging Face and TorchScript ignore `--low-memory`. See [docs/LOWRAM.md](docs/LOWRAM.md).
+- **Training acceleration search was physically verified on CPU in this release.** The Adaptive Training Engine's CUDA/ROCm/XPU/MPS/NPU branches follow PyTorch's autocast/GradScaler/optimizer/TF32 contracts and are covered by unit tests with built-in device profiles, but were not run on physical GPU/NPU hardware here. Mixed precision can change convergence; validate loss curves. See [docs/TRAINING_ENGINE.md](docs/TRAINING_ENGINE.md).
+- **Testing scope.** End-to-end tests in this repository run on an Apple Silicon Mac with real ONNX Runtime CPU + Core ML, real PyTorch CPU, real TorchScript, real scikit-learn and real local Hugging Face pipelines; `prepare`/low-RAM/TorchScript→ONNX tests require the optional `onnx` package. The server, preparation and low-RAM staged execution pipelines are tested over real HTTP/ONNX files locally. Qualcomm, Intel, AMD, Android, CUDA and other vendor paths follow the official EP contracts and are covered by unit tests with simulated runtimes, not by physical hardware in CI. Please report the exact `anynpu doctor --json` output with any vendor-specific issue.
 - **Trademarks** belong to their owners; AnyNPU is not affiliated with or endorsed by Apple, Qualcomm, Intel, AMD, Microsoft, Huawei or Google.
 
 ---
@@ -631,7 +729,9 @@ src/anynpu/
   feeds.py      input parsing/generation, output summaries, parity
   tuning.py     benchmark/tune/cache logic
   training.py   PyTorch accelerator discovery, demo, script runner
+  training_engine.py  Adaptive Training Engine: profile, search, diagnose, train
   head_training.py  frozen-backbone feature extraction + linear-head training
+  lowram.py     Low-RAM staged ONNX plan preparation + bounded stage cache runtime
   prepare.py    static-shape fixing, QDQ/dynamic quantization
   server.py     persistent HTTP NPU server + Python client
   bundle.py     portable anynpu.json model bundles + ONNX resolution
@@ -641,7 +741,7 @@ src/anynpu/
   cli.py        `anynpu` command line
   assets/       bundled tiny_mlp.onnx + tiny_features.onnx demo models
 tests/          300+ unit/integration tests (server, providers, training, tuning, prepare, universal)
-docs/           provider setup, plugin authoring, server, preparation and universal-model guides
+docs/           provider setup, plugin authoring, server, preparation, training engine and low-RAM guides
 examples/       runnable inference and training script examples
 ```
 

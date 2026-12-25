@@ -82,7 +82,7 @@ All responses are JSON except NPZ inference responses. Errors look like:
 ### `GET /health` (public)
 
 ```json
-{"status": "ok", "anynpu_version": "0.4.0", "uptime_s": 12.4,
+{"status": "ok", "anynpu_version": "0.5.0", "uptime_s": 12.4,
  "models": 1, "sessions_loaded": 1, "requests_total": 42}
 ```
 

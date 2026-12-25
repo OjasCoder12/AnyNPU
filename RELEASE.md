@@ -49,9 +49,9 @@ The public release run additionally checks:
 2. Tag and push:
 
    ```bash
-   git tag -a v0.4.0 -m "AnyNPU 0.4.0"
+   git tag -a v0.5.0 -m "AnyNPU 0.5.0"
    git push origin main
-   git push origin v0.4.0
+   git push origin v0.5.0
    ```
 
 3. `.github/workflows/release.yml` runs on the tag:
@@ -66,7 +66,7 @@ The workflow needs `contents: write`, which is declared in the workflow file
 and uses the repository's `GITHUB_TOKEN`.
 
 You can also run the workflow manually from **Actions → Release → Run
-workflow** and enter an existing tag (for example `v0.4.0`).
+workflow** and enter an existing tag (for example `v0.5.0`).
 
 ## Publishing manually (without Actions)
 
@@ -79,20 +79,20 @@ workflow** and enter an existing tag (for example `v0.4.0`).
    ```
 
 2. On GitHub: **Releases → Draft a new release**, choose the tag
-   (for example `v0.4.0`), title `AnyNPU 0.4.0`, paste/adapt
-   `releases/v0.4.0/release-notes.md`, and attach:
+   (for example `v0.5.0`), title `AnyNPU 0.5.0`, paste/adapt
+   `releases/v0.5.0/release-notes.md`, and attach:
    - `anynpu-<version>-py3-none-any.whl`
    - `anynpu-<version>.tar.gz`
    - `SHA256SUMS`
-3. Publish the release. The prebuilt `releases/v0.4.0/` directory in the
+3. Publish the release. The prebuilt `releases/v0.5.0/` directory in the
    public release bundle already contains these files.
 
 ## Installing from a GitHub Release
 
 ```bash
-pip install "anynpu-0.4.0-py3-none-any.whl[coreml]"   # or [qnn], [openvino], [ort], [cuda] ...
+pip install "anynpu-0.5.0-py3-none-any.whl[coreml]"   # or [qnn], [openvino], [ort], [cuda] ...
 # or
-pip install "anynpu-0.4.0.tar.gz[ort]"
+pip install "anynpu-0.5.0.tar.gz[ort]"
 ```
 
 Verify checksums before installing from untrusted networks:

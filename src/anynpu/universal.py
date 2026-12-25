@@ -184,13 +184,25 @@ class AutoModel:
         cache_dir: Optional[Any] = None,
         provider_options: Optional[Dict[str, Any]] = None,
         strict_npu: bool = False,
+        low_memory: bool = False,
+        stage_mb: float = 64.0,
+        memory_budget_mb: Optional[float] = None,
+        max_loaded_stages: Optional[int] = None,
     ) -> "AutoModel":
-        """Load any supported model: ONNX/bundle, HF pipeline, TorchScript, sklearn."""
+        """Load any supported model: ONNX/bundle, HF pipeline, TorchScript, sklearn.
+
+        ``low_memory=True`` stages ONNX models on disk and loads one part at a
+        time into RAM (see :mod:`anynpu.lowram`); for joblib/sklearn models it
+        memory-maps array data when possible.
+        """
         if not isinstance(source, (str, os.PathLike)):
             raise ModelError("source must be a file path, directory, bundle, or Hugging Face repo id")
         raw = str(source)
         path = Path(raw).expanduser()
         manifest = read_manifest(path) if path.is_dir() else None
+        from .lowram import is_lowram_plan
+
+        plan_dir = path.is_dir() and is_lowram_plan(path)
         bundle_name: Optional[str] = None
         if manifest is not None:
             bundle_name = str(manifest.get("name") or path.name)
@@ -208,6 +220,10 @@ class AutoModel:
                     resolved_source = local_dir
                 else:
                     resolved_source = rel or raw
+        elif plan_dir:
+            framework = "onnx"
+            resolved_source = raw
+            bundle_name = path.name
         else:
             framework = cls._detect_framework(raw)
             resolved_source = raw
@@ -226,6 +242,10 @@ class AutoModel:
                 cache_dir=cache_dir,
                 provider_options=provider_options,
                 strict_npu=strict_npu,
+                low_memory=low_memory,
+                stage_mb=stage_mb,
+                memory_budget_mb=memory_budget_mb,
+                max_loaded_stages=max_loaded_stages,
             )
         elif framework == "hf":
             hf_source = str(resolved_source)
@@ -235,7 +255,7 @@ class AutoModel:
         elif framework == "torchscript":
             model._init_torchscript(str(resolved_source), device=device)
         elif framework == "sklearn":
-            model._init_sklearn(str(resolved_source))
+            model._init_sklearn(str(resolved_source), low_memory=low_memory)
         else:  # pragma: no cover - guarded by bundle/read_manifest/detect
             raise ModelError(f"Unsupported model framework {framework!r}")
         return model
@@ -291,6 +311,10 @@ class AutoModel:
         cache_dir: Optional[Any],
         provider_options: Optional[Dict[str, Any]],
         strict_npu: bool,
+        low_memory: bool = False,
+        stage_mb: float = 64.0,
+        memory_budget_mb: Optional[float] = None,
+        max_loaded_stages: Optional[int] = None,
     ) -> None:
         from .driver import NPUDriver
         from .feeds import describe_inputs, describe_outputs
@@ -304,6 +328,10 @@ class AutoModel:
             cache_dir=cache,
             provider_options=provider_options,
             strict_npu=strict_npu,
+            low_memory=low_memory,
+            stage_mb=stage_mb,
+            memory_budget_mb=memory_budget_mb,
+            max_loaded_stages=max_loaded_stages,
         )
         self._input_names = [meta.name for meta in self._bundle.inputs]
         self._output_names = [meta.name for meta in self._bundle.outputs]
@@ -435,7 +463,7 @@ class AutoModel:
         self._ts_arguments = arguments
 
     # -- scikit-learn ------------------------------------------------------
-    def _init_sklearn(self, path: str) -> None:
+    def _init_sklearn(self, path: str, *, low_memory: bool = False) -> None:
         try:
             import joblib  # type: ignore
         except ImportError as exc:
@@ -446,7 +474,13 @@ class AutoModel:
         if not Path(path).expanduser().is_file():
             raise ModelError(f"Model file not found: {path}")
         try:
-            estimator = joblib.load(path)
+            if low_memory:
+                try:
+                    estimator = joblib.load(path, mmap_mode="r")
+                except Exception:
+                    estimator = joblib.load(path)
+            else:
+                estimator = joblib.load(path)
         except Exception as exc:
             raise UniversalModelError(
                 f"Could not load scikit-learn/joblib model {path!r}: {truncate(str(exc), 400)}"
@@ -481,6 +515,8 @@ class AutoModel:
                     "cache_retry": self._bundle.cache_retry,
                 }
             )
+            if getattr(self._bundle.session, "is_lowram", False):
+                info["low_memory"] = self._bundle.session.stats()
         elif self.framework == "hf":
             info.update(
                 {

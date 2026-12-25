@@ -111,8 +111,38 @@ class NPUDriver:
         allow_fallback: bool = True,
         strict_npu: bool = False,
         exclude: Iterable[str] = (),
+        low_memory: bool = False,
+        stage_mb: float = 64.0,
+        memory_budget_mb: Optional[float] = None,
+        max_loaded_stages: Optional[int] = None,
     ) -> SessionBundle:
-        """Create an inference session with automatic NPU selection/fallback."""
+        """Create an inference session with automatic NPU selection/fallback.
+
+        With ``low_memory=True`` (or when ``model`` is a low-RAM plan
+        directory) the ONNX model is split into disk-backed stages and only
+        the stage being executed is loaded into RAM; see :mod:`anynpu.lowram`.
+        """
+        if not low_memory:
+            from .lowram import is_lowram_plan
+
+            if is_lowram_plan(model):
+                low_memory = True
+        if low_memory:
+            from .lowram import create_lowram_bundle
+
+            return create_lowram_bundle(
+                self,
+                model,
+                provider=provider,
+                mode=mode,
+                cache_dir=cache_dir,
+                provider_options=provider_options,
+                allow_fallback=allow_fallback,
+                strict_npu=strict_npu,
+                stage_mb=stage_mb,
+                memory_budget_mb=memory_budget_mb,
+                max_loaded_stages=max_loaded_stages,
+            )
         plan = self.plan(
             provider=provider,
             allow_fallback=allow_fallback,
@@ -204,6 +234,15 @@ class NPUDriver:
         from .providers import get_provider
 
         return get_provider(provider_id)
+
+    def create_lowram_session(
+        self,
+        model: Any,
+        **kwargs: Any,
+    ) -> SessionBundle:
+        """Shortcut for ``create_session(model, low_memory=True, ...)``."""
+        kwargs["low_memory"] = True
+        return self.create_session(model, **kwargs)
 
     def _raise_no_candidate(
         self, plan: SelectionPlan, requested: Optional[str], strict_npu: bool

@@ -64,3 +64,7 @@ class ModelImportError(AnyNPUError):
 
 class UniversalModelError(AnyNPUError):
     """Generic model loading or inference failure across frameworks."""
+
+
+class LowRAMError(AnyNPUError):
+    """Low-RAM plan preparation, loading or staged execution failure."""

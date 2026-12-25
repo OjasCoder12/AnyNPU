@@ -27,10 +27,27 @@ import runpy
 import sys
 import time
 from dataclasses import dataclass, field, replace
+from pathlib import Path
 from typing import Any, Dict, List, Optional, Sequence
 
 from .errors import TrainingError
-from .utils import truncate
+from .training_engine import (
+    AcceleratedTrainer,
+    AutoTuneReport,
+    DeviceProfile,
+    TrainingPolicy,
+    TrainingTask,
+    autotune_training,
+    heuristic_policy,
+    load_policy,
+    make_adamw_optimizer,
+    probe_device_profile,
+    restore_runtime,
+    save_policy,
+    snapshot_runtime,
+    validate_policy,
+)
+from .utils import atomic_write_json, truncate
 
 _DEVICE_ALIASES = {
     "auto": None,
@@ -128,6 +145,24 @@ class DemoResult:
     elapsed_s: float
     samples_per_s: float
     native_npu_training: bool = False
+    precision: str = "fp32"
+    micro_batch_size: Optional[int] = None
+    grad_accum_steps: int = 1
+    threads: Optional[int] = None
+    optimizer_mode: str = "default"
+    policy_label: str = ""
+    policy_source: str = "heuristic"
+    autotune_trials_requested: int = 0
+    autotune_trials_evaluated: int = 0
+    autotune_speedup: Optional[float] = None
+    autotune_elapsed_s: Optional[float] = None
+    autotune_bottleneck: str = ""
+    autotune_diagnosis: str = ""
+    autotune_failed_trials: int = 0
+    autotune_top_trials: List[Dict[str, Any]] = field(default_factory=list)
+    policy: Optional[Dict[str, Any]] = None
+    saved_policy: Optional[str] = None
+    search_report: Optional[str] = None
 
     def to_dict(self) -> Dict[str, Any]:
         return {
@@ -146,6 +181,26 @@ class DemoResult:
             "elapsed_s": self.elapsed_s,
             "samples_per_s": self.samples_per_s,
             "native_npu_training": self.native_npu_training,
+            "precision": self.precision,
+            "micro_batch_size": self.micro_batch_size,
+            "grad_accum_steps": self.grad_accum_steps,
+            "threads": self.threads,
+            "optimizer_mode": self.optimizer_mode,
+            "policy_label": self.policy_label,
+            "policy_source": self.policy_source,
+            "policy": self.policy,
+            "autotune": {
+                "trials_requested": self.autotune_trials_requested,
+                "trials_evaluated": self.autotune_trials_evaluated,
+                "speedup_vs_baseline": self.autotune_speedup,
+                "elapsed_s": self.autotune_elapsed_s,
+                "bottleneck": self.autotune_bottleneck,
+                "diagnosis": self.autotune_diagnosis,
+                "failed_trials": self.autotune_failed_trials,
+                "top_trials": self.autotune_top_trials,
+            },
+            "saved_policy": self.saved_policy,
+            "search_report": self.search_report,
         }
 
 
@@ -529,6 +584,23 @@ def torch_device(requested: Optional[str] = None) -> Any:
     return resolve_torch_device(requested=requested)
 
 
+def acceleration_report(requested_device: Optional[str] = None, torch_module: Any = None) -> Dict[str, Any]:
+    """Profile the selected training device and list its acceleration options."""
+    torch = torch_module
+    if torch is None:
+        try:
+            torch = importlib.import_module("torch")
+        except ImportError as exc:
+            raise TrainingError(
+                'PyTorch is not installed. Install training support with: pip install "anynpu[train]"'
+            ) from exc
+    selected = select_training_device(requested=requested_device, torch_module=torch)
+    profile = probe_device_profile(selected, torch_module=torch)
+    data = profile.to_dict()
+    data["device_name"] = selected.name
+    return data
+
+
 def _sync(torch: Any, device: Any) -> None:
     try:
         device_type = str(getattr(device, "type", device)).split(":")[0]
@@ -545,6 +617,37 @@ def _sync(torch: Any, device: Any) -> None:
         pass
 
 
+def _print_autotune_summary(report: AutoTuneReport, max_trials: int = 5) -> None:
+    baseline_ms = report.baseline.step_ms_median
+    best_ms = report.best.step_ms_median
+    baseline_text = f"{baseline_ms:.3f} ms" if baseline_ms is not None else "n/a"
+    best_text = f"{best_ms:.3f} ms" if best_ms is not None else "n/a"
+    print(
+        f"Autotune: {report.trials_evaluated}/{report.trials_requested} trials evaluated "
+        f"(space {report.candidate_space_size}, finalists {report.finalist_count}, failed {report.failed_trials}) "
+        f"in {report.elapsed_s:.2f}s | baseline {baseline_text}/step -> best {best_text}/step "
+        f"({report.speedup_vs_baseline:.2f}x)",
+        flush=True,
+    )
+    for note in report.notes:
+        print(f"  note: {note}", flush=True)
+    print(f"  bottleneck [{report.diagnosis.bottleneck}]: {report.diagnosis.summary}", flush=True)
+    for finding in report.diagnosis.findings:
+        print(f"  finding: {finding}", flush=True)
+    for recommendation in report.diagnosis.recommendations:
+        print(f"  recommendation: {recommendation}", flush=True)
+    top = report.top_results(limit=max_trials)
+    if top:
+        print("  top trials:", flush=True)
+        for result in top:
+            ms = f"{result.step_ms_median:.3f} ms" if result.step_ms_median is not None else "n/a"
+            sps = f"{result.samples_per_s:.0f} samples/s" if result.samples_per_s is not None else "n/a"
+            print(
+                f"    #{result.trial_index:<3} {result.phase:<9} {ms}/step  {sps}  {result.policy.label}",
+                flush=True,
+            )
+
+
 def run_training_demo(
     requested_device: Optional[str] = None,
     epochs: int = 12,
@@ -554,18 +657,47 @@ def run_training_demo(
     lr: float = 3e-3,
     seed: int = 7,
     verbose: bool = True,
+    trials: int = 0,
+    search_budget_s: Optional[float] = None,
+    trial_steps: int = 2,
+    finalist_steps: int = 6,
+    top_k: int = 6,
+    policy_path: Optional[str] = None,
+    save_policy_path: Optional[str] = None,
+    search_report_path: Optional[str] = None,
 ) -> DemoResult:
     """Train a small MLP on a 2-D XOR problem using the selected accelerator.
 
     The task is deliberately small so it runs quickly on any backend, but is
     non-linear so the loss visibly falls only when training works.
+
+    By default a zero-measurement heuristic policy is used. Pass ``trials > 0``
+    to run the Adaptive Training Engine search (precision, micro-batch x
+    gradient accumulation, threads, optimizer mode, TF32/oneDNN, optional
+    compile), or ``policy_path`` to reuse a policy saved by an earlier run.
     """
+    if int(epochs) < 1:
+        raise TrainingError("epochs must be >= 1")
+    if int(steps_per_epoch) < 1:
+        raise TrainingError("steps_per_epoch must be >= 1")
+    if int(batch_size) < 1:
+        raise TrainingError("batch_size must be >= 1")
+    if int(hidden) < 1:
+        raise TrainingError("hidden must be >= 1")
+    if float(lr) <= 0:
+        raise TrainingError("lr must be > 0")
+    if int(trials) < 0:
+        raise TrainingError("trials must be >= 0")
+    if search_budget_s is not None and float(search_budget_s) <= 0:
+        raise TrainingError("search_budget_s must be positive when provided")
+    if policy_path and int(trials) > 0:
+        raise TrainingError("Use either a saved policy (policy_path) or a search (trials), not both.")
+
     selected = select_training_device(requested=requested_device)
     torch = importlib.import_module("torch")
     import torch.nn as nn
 
     device = torch.device(selected.id)
-    torch.manual_seed(seed)
     try:
         import numpy as np
 
@@ -574,62 +706,152 @@ def run_training_demo(
         train_y = ((train_x[:, 0] > 0) ^ (train_x[:, 1] > 0)).astype("int64")
         val_x = rng.uniform(-2.0, 2.0, size=(512, 2)).astype("float32")
         val_y = ((val_x[:, 0] > 0) ^ (val_x[:, 1] > 0)).astype("int64")
-        x_train = torch.from_numpy(train_x).to(device)
-        y_train = torch.from_numpy(train_y).to(device)
-        x_val = torch.from_numpy(val_x).to(device)
-        y_val = torch.from_numpy(val_y).to(device)
+        x_train = torch.from_numpy(train_x)
+        y_train = torch.from_numpy(train_y)
+        x_val = torch.from_numpy(val_x)
+        y_val = torch.from_numpy(val_y)
     except Exception as exc:  # pragma: no cover
         raise TrainingError(f"Could not prepare demo tensors: {exc}") from exc
 
-    model = nn.Sequential(
-        nn.Linear(2, hidden),
-        nn.ReLU(),
-        nn.Linear(hidden, hidden),
-        nn.ReLU(),
-        nn.Linear(hidden, 2),
-    ).to(device)
-    optimizer = torch.optim.AdamW(model.parameters(), lr=lr)
-    loss_fn = nn.CrossEntropyLoss()
+    n_train = int(x_train.shape[0])
+
+    def make_model() -> Any:
+        return nn.Sequential(
+            nn.Linear(2, int(hidden)),
+            nn.ReLU(),
+            nn.Linear(int(hidden), int(hidden)),
+            nn.ReLU(),
+            nn.Linear(int(hidden), 2),
+        )
+
+    def make_optimizer(model: Any, policy: TrainingPolicy) -> Any:
+        return make_adamw_optimizer(model, policy, lr=lr, strict=True, torch_module=torch)
+
+    def make_batches(micro_batch_size: int, batch_seed: int) -> Any:
+        """Deterministic chunk-size-invariant index stream for fair trials."""
+        micro = max(1, int(micro_batch_size))
+        generator = torch.Generator()
+        generator.manual_seed(int(batch_seed) + 7919)
+        pool_size = max(8192, micro * 64)
+        pool_size = ((pool_size + micro - 1) // micro) * micro
+        order = torch.randint(0, n_train, (pool_size,), generator=generator)
+        for start in range(0, pool_size, micro):
+            indices = order[start : start + micro]
+            yield x_train[indices], y_train[indices]
+
+    task = TrainingTask(
+        make_model=make_model,
+        make_optimizer=make_optimizer,
+        loss_fn=nn.CrossEntropyLoss(),
+        make_batches=make_batches,
+        effective_batch_size=int(batch_size),
+        supports_channels_last=False,
+        name="xor-mlp-demo",
+    )
 
     if verbose:
         print(
             f"Training demo on {selected.id} ({selected.name}) | torch {getattr(torch, '__version__', '?')} | "
-            f"{epochs} epochs x {steps_per_epoch} steps, batch {batch_size}",
+            f"{epochs} epochs x {steps_per_epoch} steps, effective batch {batch_size}",
             flush=True,
         )
-    _sync(torch, device)
-    started = time.perf_counter()
-    initial_loss: Optional[float] = None
-    final_loss: Optional[float] = None
-    n_train = x_train.shape[0]
-    for epoch in range(int(epochs)):
-        epoch_losses: List[float] = []
-        for _ in range(int(steps_per_epoch)):
-            idx = torch.randint(0, n_train, (int(batch_size),), device=device)
-            xb = x_train[idx]
-            yb = y_train[idx]
-            optimizer.zero_grad(set_to_none=True)
-            logits = model(xb)
-            loss = loss_fn(logits, yb)
-            loss.backward()
-            optimizer.step()
-            value = float(loss.detach().to("cpu").item())
-            epoch_losses.append(value)
-            if initial_loss is None:
-                initial_loss = value
-            final_loss = value
-        if verbose and (epoch == 0 or epoch == int(epochs) - 1 or (epoch + 1) % 4 == 0):
+
+    profile: DeviceProfile = probe_device_profile(selected, torch_module=torch)
+    report: Optional[AutoTuneReport] = None
+    if policy_path:
+        policy = load_policy(policy_path)
+        validate_policy(policy, profile, effective_batch_size=int(batch_size))
+        policy_source = "saved"
+    elif int(trials) > 0:
+        if verbose:
             print(
-                f"  epoch {epoch + 1:>3}/{epochs}  loss {sum(epoch_losses) / max(1, len(epoch_losses)):.4f}",
+                f"Autotuning training acceleration: up to {int(trials)} trials "
+                f"(screen {int(trial_steps)} steps, finalists {int(finalist_steps)} steps)...",
                 flush=True,
             )
-    _sync(torch, device)
-    elapsed = time.perf_counter() - started
-    model.eval()
-    with torch.no_grad():
-        val_logits = model(x_val)
-        accuracy = float((val_logits.argmax(dim=1) == y_val).float().mean().to("cpu").item())
+        report = autotune_training(
+            task,
+            selected,
+            trials=int(trials),
+            trial_steps=int(trial_steps),
+            finalist_steps=int(finalist_steps),
+            top_k=int(top_k),
+            time_budget_s=search_budget_s,
+            seed=int(seed),
+            torch_module=torch,
+        )
+        policy = report.best_policy
+        policy_source = "baseline" if report.best.phase == "baseline" else "search"
+    else:
+        policy = heuristic_policy(profile, int(batch_size), supports_channels_last=False)
+        policy_source = policy.source
+
+    if verbose:
+        if report is not None:
+            _print_autotune_summary(report)
+        print(f"Acceleration policy: {policy.label} ({policy_source})", flush=True)
+
+    snapshot = snapshot_runtime(profile, torch)
+    try:
+        trainer = AcceleratedTrainer.from_task(
+            task,
+            selected,
+            policy,
+            profile=profile,
+            seed=int(seed),
+            strict=True,
+            torch_module=torch,
+        )
+        elapsed = 0.0
+        for epoch in range(int(epochs)):
+            metrics = trainer.train_steps(int(steps_per_epoch))
+            elapsed += float(metrics["elapsed_s"])
+            if verbose and (epoch == 0 or epoch == int(epochs) - 1 or (epoch + 1) % 4 == 0):
+                print(
+                    f"  epoch {epoch + 1:>3}/{epochs}  loss {metrics['mean_loss']:.4f}",
+                    flush=True,
+                )
+        trainer.model.eval()
+        with torch.no_grad():
+            val_logits = trainer.model(x_val.to(device))
+            accuracy = float(
+                (val_logits.argmax(dim=1) == y_val.to(device)).float().mean().to("cpu").item()
+            )
+    finally:
+        restore_runtime(snapshot, profile, torch)
+
+    saved_policy_text: Optional[str] = None
+    if save_policy_path:
+        try:
+            saved_policy_text = str(save_policy(save_policy_path, policy))
+        except OSError as exc:
+            raise TrainingError(f"Could not save training policy {save_policy_path}: {exc}") from exc
+    report_text: Optional[str] = None
+    if search_report_path:
+        target = Path(search_report_path).expanduser()
+        payload = {
+            "format": "anynpu-training-search-report-v1",
+            "task": task.name,
+            "policy_source": policy_source,
+            "policy": policy.to_dict(),
+            "device": profile.to_dict(),
+            "demo": {
+                "epochs": int(epochs),
+                "steps_per_epoch": int(steps_per_epoch),
+                "batch_size": int(batch_size),
+                "hidden": int(hidden),
+                "seed": int(seed),
+            },
+            "autotune": report.to_dict(include_results=True, top_n=10) if report is not None else None,
+        }
+        try:
+            atomic_write_json(target, payload)
+        except OSError as exc:
+            raise TrainingError(f"Could not write search report {search_report_path}: {exc}") from exc
+        report_text = str(target)
+
     total_steps = int(epochs) * int(steps_per_epoch)
+    total_samples = total_steps * int(batch_size)
     return DemoResult(
         device_id=selected.id,
         device_name=selected.name,
@@ -640,12 +862,30 @@ def run_training_demo(
         steps_per_epoch=int(steps_per_epoch),
         batch_size=int(batch_size),
         total_steps=total_steps,
-        initial_loss=initial_loss,
-        final_loss=final_loss,
+        initial_loss=trainer.first_loss,
+        final_loss=trainer.last_loss,
         val_accuracy=accuracy,
         elapsed_s=elapsed,
-        samples_per_s=(total_steps * int(batch_size) / elapsed) if elapsed > 0 else 0.0,
+        samples_per_s=(total_samples / elapsed) if elapsed > 0 else 0.0,
         native_npu_training=selected.native_training,
+        precision=policy.precision,
+        micro_batch_size=policy.micro_batch_size,
+        grad_accum_steps=policy.grad_accum_steps,
+        threads=policy.threads,
+        optimizer_mode=policy.optimizer_mode,
+        policy_label=policy.label,
+        policy_source=policy_source,
+        autotune_trials_requested=report.trials_requested if report is not None else 0,
+        autotune_trials_evaluated=report.trials_evaluated if report is not None else 0,
+        autotune_speedup=report.speedup_vs_baseline if report is not None else None,
+        autotune_elapsed_s=report.elapsed_s if report is not None else None,
+        autotune_bottleneck=report.diagnosis.bottleneck if report is not None else "",
+        autotune_diagnosis=report.diagnosis.summary if report is not None else "",
+        autotune_failed_trials=report.failed_trials if report is not None else 0,
+        autotune_top_trials=[r.to_dict() for r in report.top_results(limit=5)] if report is not None else [],
+        policy=policy.to_dict(),
+        saved_policy=saved_policy_text,
+        search_report=report_text,
     )
 
 

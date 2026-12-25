@@ -57,14 +57,14 @@ def test_version_flag(capsys):
         main(["--version"])
     assert info.value.code == 0
     out = capsys.readouterr().out
-    assert out.strip() == "anynpu 0.4.0"
+    assert out.strip() == "anynpu 0.5.0"
 
 
 def test_doctor_json_without_training(capsys):
     code, out, err = _run(capsys, ["doctor", "--json", "--no-training"])
     assert code == 0
     payload = json.loads(out)
-    assert payload["anynpu_version"] == "0.4.0"
+    assert payload["anynpu_version"] == "0.5.0"
     assert "platform" in payload and "hardware" in payload and "runtime" in payload
     provider_ids = [row["id"] for row in payload["providers"]]
     assert "coreml" in provider_ids and "cpu" in provider_ids and "openvino" in provider_ids
@@ -194,6 +194,134 @@ def test_run_text_output(capsys, tiny_model):
     assert "Provider: cpu" in out
     assert "Synthetic random inputs" not in out
     assert "logits" in out and "preview" in out
+
+
+def test_lowram_prepare_info_and_run_json(capsys, tiny_model, tmp_path):
+    _require_ort()
+    pytest.importorskip("onnx")
+    plan_dir = tmp_path / "tiny.lowram"
+    code, out, err = _run(
+        capsys,
+        [
+            "lowram",
+            "prepare",
+            tiny_model,
+            "-o",
+            str(plan_dir),
+            "--stage-bytes",
+            "300",
+            "--json",
+        ],
+    )
+    assert code == 0
+    plan = json.loads(out)
+    assert plan["format"] == "anynpu-lowram-plan-v1"
+    assert plan["stage_count"] >= 2
+    assert plan["directory"] == str(plan_dir)
+    assert plan["stage_count"] == len(plan["stages"])
+    assert all((plan_dir / stage["file"]).is_file() for stage in plan["stages"])
+
+    code, out, err = _run(capsys, ["lowram", "info", str(plan_dir), "--json"])
+    assert code == 0
+    info = json.loads(out)
+    assert info["stage_count"] == plan["stage_count"]
+    assert info["inputs"][0]["name"] == "input"
+
+    code, out, err = _run(
+        capsys,
+        [
+            "run",
+            str(plan_dir),
+            "--provider",
+            "cpu",
+            "--input",
+            "input=[[1,2,3,4,5,6,7,8]]",
+            "--json",
+        ],
+    )
+    assert code == 0
+    staged = json.loads(out)
+    assert staged["low_memory"]["mode"] == "low-memory-staged"
+    assert staged["low_memory"]["stage_count"] == plan["stage_count"]
+    assert staged["low_memory"]["peak_loaded_stages"] == 1
+    assert staged["outputs"][0]["shape"] == [1, 4]
+    staged_values = staged["outputs"][0]["preview"]
+
+    code, out, err = _run(
+        capsys,
+        [
+            "run",
+            tiny_model,
+            "--provider",
+            "cpu",
+            "--input",
+            "input=[[1,2,3,4,5,6,7,8]]",
+            "--json",
+        ],
+    )
+    assert code == 0
+    normal = json.loads(out)
+    assert "low_memory" not in normal
+    assert normal["outputs"][0]["preview"] == staged_values
+
+    code, out, err = _run(
+        capsys,
+        [
+            "run",
+            tiny_model,
+            "--provider",
+            "cpu",
+            "--low-memory",
+            "--stage-mb",
+            "0.0003",
+            "--input",
+            "input=[[1,2,3,4,5,6,7,8]]",
+            "--json",
+        ],
+    )
+    assert code == 0
+    low = json.loads(out)
+    assert low["low_memory"]["stage_count"] >= 2
+    assert low["low_memory"]["peak_loaded_stages"] == 1
+    assert low["outputs"][0]["preview"] == staged_values
+
+    code, out, err = _run(
+        capsys,
+        [
+            "infer",
+            tiny_model,
+            "--provider",
+            "cpu",
+            "--low-memory",
+            "--stage-mb",
+            "0.0003",
+            "--input",
+            "input=[[1,2,3,4,5,6,7,8]]",
+            "--json",
+        ],
+    )
+    assert code == 0
+    inferred = json.loads(out)
+    assert inferred["low_memory"]["mode"] == "low-memory-staged"
+    assert inferred["low_memory"]["stage_count"] >= 2
+
+
+def test_lowram_text_outputs(capsys, tiny_model, tmp_path):
+    _require_ort()
+    pytest.importorskip("onnx")
+    plan_dir = tmp_path / "tiny.lowram"
+    code, out, err = _run(capsys, ["lowram", "prepare", tiny_model, "-o", str(plan_dir), "--stage-bytes", "300"])
+    assert code == 0
+    assert "Low-RAM plan:" in out
+    assert "stages: 2" in out or "stages:" in out
+    assert "Next: anynpu run" in out
+    code, out, err = _run(capsys, ["run", str(plan_dir), "--provider", "cpu", "--input", "input=[[1,2,3,4,5,6,7,8]]"])
+    assert code == 0
+    assert "Low-RAM:" in out
+    assert "stage(s)" in out
+    code, out, err = _run(capsys, ["lowram"])
+    assert code == 1
+    assert "lowram prepare" in err
 
 
 def test_run_unknown_provider_json_error(capsys, tiny_model):
@@ -458,3 +586,194 @@ def test_train_missing_script_errors(capsys, tmp_path):
     code, out, err = _run(capsys, ["train", "--device", "cpu", str(tmp_path / "missing.py")])
     assert code == 1
     assert "Training script not found" in err
+
+
+def test_train_demo_autotune_json_reports_search(capsys):
+    _require_torch()
+    code, out, err = _run(
+        capsys,
+        [
+            "train",
+            "--demo",
+            "--device",
+            "cpu",
+            "--epochs",
+            "1",
+            "--steps",
+            "1",
+            "--batch-size",
+            "64",
+            "--trials",
+            "100",
+            "--trial-steps",
+            "1",
+            "--finalist-steps",
+            "1",
+            "--json",
+        ],
+    )
+    assert code == 0
+    payload = json.loads(out)
+    autotune = payload["autotune"]
+    assert autotune["trials_requested"] == 100
+    assert 1 <= autotune["trials_evaluated"] <= 100
+    assert autotune["speedup_vs_baseline"] is not None
+    assert autotune["bottleneck"]
+    assert autotune["diagnosis"]
+    assert payload["policy"]["effective_batch_size"] == 64
+    assert payload["policy_source"] in ("baseline", "search")
+    assert payload["policy_label"] == payload["policy"]["label"]
+
+
+def test_train_demo_save_and_reuse_policy_and_report(capsys, tmp_path):
+    _require_torch()
+    policy_file = tmp_path / "policy.json"
+    report_file = tmp_path / "search.json"
+    code, out, err = _run(
+        capsys,
+        [
+            "train",
+            "--demo",
+            "--device",
+            "cpu",
+            "--epochs",
+            "1",
+            "--steps",
+            "1",
+            "--batch-size",
+            "32",
+            "--trials",
+            "4",
+            "--trial-steps",
+            "1",
+            "--finalist-steps",
+            "1",
+            "--save-policy",
+            str(policy_file),
+            "--search-report",
+            str(report_file),
+            "--json",
+        ],
+    )
+    assert code == 0
+    payload = json.loads(out)
+    assert payload["saved_policy"] == str(policy_file)
+    assert payload["search_report"] == str(report_file)
+    assert policy_file.is_file() and report_file.is_file()
+    saved = json.loads(policy_file.read_text(encoding="utf-8"))
+    assert saved["format"] == "anynpu-training-policy-v1"
+    assert saved["policy"]["effective_batch_size"] == 32
+    report = json.loads(report_file.read_text(encoding="utf-8"))
+    assert report["format"] == "anynpu-training-search-report-v1"
+    assert report["autotune"]["trials_requested"] == 4
+    assert len(report["autotune"]["results"]) == report["autotune"]["trials_evaluated"]
+
+    code, out, err = _run(
+        capsys,
+        [
+            "train",
+            "--demo",
+            "--device",
+            "cpu",
+            "--epochs",
+            "1",
+            "--steps",
+            "1",
+            "--batch-size",
+            "32",
+            "--policy",
+            str(policy_file),
+            "--json",
+        ],
+    )
+    assert code == 0
+    reused = json.loads(out)
+    assert reused["policy_source"] == "saved"
+    assert reused["policy_label"] == payload["policy_label"]
+    assert reused["autotune"]["trials_requested"] == 0
+
+    code, out, err = _run(
+        capsys,
+        [
+            "train",
+            "--demo",
+            "--device",
+            "cpu",
+            "--batch-size",
+            "32",
+            "--policy",
+            str(policy_file),
+            "--trials",
+            "2",
+        ],
+    )
+    assert code == 1
+    assert "not both" in err
+
+    code, out, err = _run(
+        capsys,
+        [
+            "train",
+            "--demo",
+            "--device",
+            "cpu",
+            "--epochs",
+            "1",
+            "--steps",
+            "1",
+            "--batch-size",
+            "16",
+            "--policy",
+            str(policy_file),
+        ],
+    )
+    assert code == 1
+    assert "batch size" in err
+
+
+def test_train_demo_autotune_text(capsys):
+    _require_torch()
+    code, out, err = _run(
+        capsys,
+        [
+            "train",
+            "--demo",
+            "--device",
+            "cpu",
+            "--epochs",
+            "1",
+            "--steps",
+            "1",
+            "--trials",
+            "6",
+            "--trial-steps",
+            "1",
+            "--finalist-steps",
+            "1",
+        ],
+    )
+    assert code == 0
+    assert "Training demo on cpu" in out
+    assert "Autotuning training acceleration" in out
+    assert "Acceleration policy:" in out
+    assert "bottleneck" in out
+    assert "Demo result: cpu" in out
+
+
+def test_train_report_json_includes_acceleration(capsys):
+    _require_torch()
+    code, out, err = _run(capsys, ["train", "--json", "--device", "cpu"])
+    assert code == 0
+    payload = json.loads(out)
+    assert payload["torch_available"] is True
+    assert payload["acceleration"]["device_type"] == "cpu"
+    assert "fp32" in payload["acceleration"]["precision_options"]
+    assert "supports_fused_optimizer" in payload["acceleration"]
+
+
+def test_train_report_text_includes_acceleration(capsys):
+    _require_torch()
+    code, out, err = _run(capsys, ["train", "--device", "cpu"])
+    assert code == 0
+    assert "Acceleration (cpu)" in out
+    assert "--trials 100" in out
