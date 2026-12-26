@@ -212,7 +212,7 @@ class TorchLlmEngine:
         dtype: Optional[str] = "auto",
         attn_implementation: str = "auto",
         local_files_only: bool = True,
-        compile: bool = False,
+        compile: Optional[bool] = None,
     ) -> None:
         torch, transformers = _torch_modules()
         self.torch = torch
@@ -226,6 +226,14 @@ class TorchLlmEngine:
             raise LLMError(
                 f"attn_implementation must be one of {', '.join(_ATTN_CHOICES)}"
             )
+        if compile is None:
+            compile = self.device.type == "cuda"
+        self.compile_requested = bool(compile)
+        self.compiled = False
+        self.compile_error: Optional[str] = None
+        self._use_static_decode = bool(
+            self.compile_requested and self.device.type == "cuda"
+        )
         version = str(getattr(transformers, "__version__", "0"))
         try:
             major = int(version.split(".", 1)[0])
@@ -258,14 +266,6 @@ class TorchLlmEngine:
             config.use_cache = True
         self._cache_kwarg = self._detect_cache_kwarg()
         self.attention = str(getattr(config, "_attn_implementation", "unknown"))
-        self.compiled = False
-        self.compile_error: Optional[str] = None
-        if compile:
-            try:
-                self.model = torch.compile(self.model, mode="reduce-overhead")
-                self.compiled = True
-            except Exception as exc:  # pragma: no cover - torch version dependent
-                self.compile_error = f"{type(exc).__name__}: {exc}"
         self._use_generate_fallback = False
 
     def _load_tokenizer(self) -> Optional[Any]:
@@ -326,7 +326,11 @@ class TorchLlmEngine:
             if parameter is not None
             else "unknown",
             "attention": self.attention,
+            "compile": self.compile_requested,
             "compiled": self.compiled,
+            "decode_mode": "static-cache-generate"
+            if self._use_static_decode
+            else ("generate-fallback" if self._use_generate_fallback else "eager-manual"),
             "tokenizer": "hf" if self.tokenizer is not None else "none",
             "note": "PyTorch/Transformers accelerator backend; separate from the "
             "CPU-only Rust anynpu-llm engine.",
@@ -422,6 +426,92 @@ class TorchLlmEngine:
             self._synchronize()
             return (time.perf_counter() - started) * 1000.0
 
+    def _static_cache_kwargs(
+        self,
+        input_ids: Any,
+        max_new_tokens: int,
+        *,
+        temperature: float = 0.0,
+        top_k: Optional[int] = None,
+        top_p: Optional[float] = None,
+        seed: int = 0,
+        repeat_penalty: float = 1.0,
+    ) -> Dict[str, Any]:
+        torch = self.torch
+        eos = getattr(self.model.config, "eos_token_id", None)
+        pad = getattr(self.model.config, "pad_token_id", None)
+        if pad is None:
+            pad = eos
+        kwargs: Dict[str, Any] = {
+            "input_ids": input_ids,
+            "attention_mask": torch.ones_like(input_ids),
+            "max_new_tokens": int(max_new_tokens),
+            "min_new_tokens": int(max_new_tokens),
+            "do_sample": bool(temperature and temperature > 0),
+            "cache_implementation": "static",
+            "use_cache": True,
+            "pad_token_id": pad,
+        }
+        if eos is not None:
+            kwargs["eos_token_id"] = eos
+        if temperature and temperature > 0:
+            kwargs["temperature"] = float(temperature)
+            if top_k:
+                kwargs["top_k"] = int(top_k)
+            if top_p:
+                kwargs["top_p"] = float(top_p)
+            generator = torch.Generator(device=self.device)
+            generator.manual_seed(int(seed))
+            kwargs["generator"] = generator
+        if repeat_penalty and float(repeat_penalty) != 1.0:
+            kwargs["repetition_penalty"] = float(repeat_penalty)
+        return kwargs
+
+    def _generate_static_output(
+        self,
+        input_ids: Any,
+        max_new_tokens: int,
+        *,
+        temperature: float = 0.0,
+        top_k: Optional[int] = None,
+        top_p: Optional[float] = None,
+        seed: int = 0,
+        repeat_penalty: float = 1.0,
+    ) -> Any:
+        kwargs = self._static_cache_kwargs(
+            input_ids,
+            max_new_tokens,
+            temperature=temperature,
+            top_k=top_k,
+            top_p=top_p,
+            seed=seed,
+            repeat_penalty=repeat_penalty,
+        )
+        with self.torch.inference_mode():
+            output = self.model.generate(**kwargs)
+        self.compiled = True
+        return output
+
+    def _generate_static_timed(
+        self, input_ids: Any, max_new_tokens: int
+    ) -> tuple:
+        torch = self.torch
+        if self.device.type == "cuda":
+            torch.cuda.synchronize()
+            start = torch.cuda.Event(enable_timing=True)
+            end = torch.cuda.Event(enable_timing=True)
+            start.record()
+        else:
+            self._synchronize()
+            started = time.perf_counter()
+        output = self._generate_static_output(input_ids, int(max_new_tokens))
+        if self.device.type == "cuda":
+            end.record()
+            torch.cuda.synchronize()
+            return float(start.elapsed_time(end)), output
+        self._synchronize()
+        return (time.perf_counter() - started) * 1000.0, output
+
     def _generate_once(self, input_ids: Any, max_new_tokens: int) -> float:
         torch = self.torch
         if self.device.type == "cuda":
@@ -466,6 +556,44 @@ class TorchLlmEngine:
             raise LLMError("prompt token list must not be empty")
         if int(max_new_tokens) < 1:
             raise LLMError("max_new_tokens must be >= 1")
+        if self._use_static_decode:
+            try:
+                input_ids = torch.tensor(
+                    [token_list], dtype=torch.long, device=self.device
+                )
+                self._synchronize()
+                started = time.perf_counter()
+                output_ids = self._generate_static_output(
+                    input_ids,
+                    int(max_new_tokens),
+                    temperature=float(temperature or 0.0),
+                    top_k=top_k,
+                    top_p=top_p,
+                    seed=seed,
+                    repeat_penalty=repeat_penalty,
+                )
+                self._synchronize()
+                elapsed_ms = (time.perf_counter() - started) * 1000.0
+                generated = [
+                    int(token)
+                    for token in output_ids[0, len(token_list) :].tolist()
+                ]
+                return {
+                    "tokens": generated,
+                    "generated_tokens": len(generated),
+                    "prompt_tokens": len(token_list),
+                    "prefill_ms": 0.0,
+                    "decode_ms": round(elapsed_ms, 4),
+                    "total_ms": round(elapsed_ms, 4),
+                    "finish_reason": "length",
+                    "error": None,
+                    "backend": "torch",
+                    "device": str(self.device),
+                    "decode_mode": "static-cache-generate",
+                }
+            except Exception as exc:
+                self.compile_error = f"{type(exc).__name__}: {exc}"
+                self._use_static_decode = False
         generator = None
         if temperature and temperature > 0:
             generator = torch.Generator(device=self.device.type)
@@ -572,19 +700,29 @@ class TorchLlmEngine:
             input_ids = torch.tensor(
                 [token_list] * batch, dtype=torch.long, device=self.device
             )
-            warmup_tokens = min(8, int(max_new_tokens))
-            try:
-                for _ in range(max(0, int(warmup))):
+            use_static = batch == 1 and self._use_static_decode
+            if use_static:
+                try:
+                    for _ in range(max(0, int(warmup))):
+                        self._generate_static_output(input_ids, int(max_new_tokens))
+                except Exception as exc:
+                    self.compile_error = f"{type(exc).__name__}: {exc}"
+                    self._use_static_decode = False
+                    use_static = False
+            if not use_static:
+                warmup_tokens = min(8, int(max_new_tokens))
+                try:
+                    for _ in range(max(0, int(warmup))):
+                        if self._use_generate_fallback:
+                            self._generate_once(input_ids, warmup_tokens)
+                        else:
+                            self._decode_once(input_ids, warmup_tokens)
+                except Exception:
                     if self._use_generate_fallback:
+                        raise
+                    self._use_generate_fallback = True
+                    for _ in range(max(0, int(warmup))):
                         self._generate_once(input_ids, warmup_tokens)
-                    else:
-                        self._decode_once(input_ids, warmup_tokens)
-            except Exception:
-                if self._use_generate_fallback:
-                    raise
-                self._use_generate_fallback = True
-                for _ in range(max(0, int(warmup))):
-                    self._generate_once(input_ids, warmup_tokens)
             sampler: Optional[GpuSampler] = None
             if (
                 sample_gpu
@@ -596,7 +734,12 @@ class TorchLlmEngine:
             times: List[float] = []
             try:
                 for _ in range(int(runs)):
-                    if self._use_generate_fallback:
+                    if use_static:
+                        elapsed_ms, _output = self._generate_static_timed(
+                            input_ids, int(max_new_tokens)
+                        )
+                        times.append(elapsed_ms)
+                    elif self._use_generate_fallback:
                         times.append(self._generate_once(input_ids, int(max_new_tokens)))
                     else:
                         times.append(self._decode_once(input_ids, int(max_new_tokens)))
@@ -606,6 +749,12 @@ class TorchLlmEngine:
             throughputs = [tokens_per_run / (ms / 1000.0) for ms in times]
             utils = [sample[0] for sample in samples]
             memories = [sample[1] for sample in samples]
+            if use_static:
+                mode = "static-cache-generate"
+            elif self._use_generate_fallback:
+                mode = "generate"
+            else:
+                mode = "decode-only"
             row: Dict[str, Any] = {
                 "batch": batch,
                 "median_tokens_per_s": round(statistics.median(throughputs), 2),
@@ -616,14 +765,16 @@ class TorchLlmEngine:
                 else None,
                 "gpu_utilization_max_pct": max(utils) if utils else None,
                 "gpu_memory_max_mib": max(memories) if memories else None,
-                "mode": "generate" if self._use_generate_fallback else "decode-only",
+                "mode": mode,
             }
             rows.append(row)
         best = max(rows, key=lambda row: row["median_tokens_per_s"]) if rows else None
         single = next((row for row in rows if row["batch"] == 1), None)
+        modes = {row["mode"] for row in rows}
+        overall_mode = next(iter(modes)) if len(modes) == 1 else "mixed"
         return {
             "backend": "torch",
-            "mode": "generate" if self._use_generate_fallback else "decode-only",
+            "mode": overall_mode,
             "results": rows,
             "best": best,
             "single": single,
@@ -643,7 +794,7 @@ def benchmark_torch_generation(
     dtype: Optional[str] = "auto",
     attn_implementation: str = "auto",
     local_files_only: bool = True,
-    compile: bool = False,
+    compile: Optional[bool] = None,
     sample_gpu: bool = True,
 ) -> Dict[str, Any]:
     """Load a HF causal LM with the Torch backend and benchmark batch sizes."""

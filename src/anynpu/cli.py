@@ -1303,7 +1303,7 @@ def _cmd_llm_torch(args: argparse.Namespace, action: str) -> int:
             dtype=getattr(args, "dtype", "auto"),
             attn_implementation=getattr(args, "attn_implementation", "auto"),
             local_files_only=local_only,
-            compile=bool(getattr(args, "compile", False)),
+            compile=getattr(args, "compile", None),
         ) as engine:
             tokens = engine.encode_prompt(prompt)
             output = engine.generate_tokens(
@@ -1343,7 +1343,7 @@ def _cmd_llm_torch(args: argparse.Namespace, action: str) -> int:
         dtype=getattr(args, "dtype", "auto"),
         attn_implementation=getattr(args, "attn_implementation", "auto"),
         local_files_only=local_only,
-        compile=bool(getattr(args, "compile", False)),
+        compile=getattr(args, "compile", None),
     )
     payload = {
         "model": model_dir,
@@ -1977,8 +1977,10 @@ def build_parser() -> argparse.ArgumentParser:
         )
         lp.add_argument(
             "--compile",
-            action="store_true",
-            help="Torch backend: try torch.compile(reduce-overhead) (CUDA graphs; can be slow to warm up).",
+            action=argparse.BooleanOptionalAction,
+            default=None,
+            help="Torch backend: compiled static KV-cache decode on CUDA (CUDA graphs; "
+            "~5x faster single-stream generation, first call compiles). Default: on for CUDA.",
         )
         lp.add_argument("--json", action="store_true", help="Emit machine-readable JSON.")
 

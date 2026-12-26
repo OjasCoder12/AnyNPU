@@ -144,7 +144,7 @@ def benchmark_anynpu_torch(args: argparse.Namespace, ids: List[int]) -> Dict[str
             dtype=args.gpu_dtype,
             attn_implementation=args.gpu_attn_implementation,
             local_files_only=Path(args.model).expanduser().exists(),
-            compile=bool(args.compile),
+            compile=args.compile,
         )
     except LLMError as exc:
         print(f"\n=== AnyNPU Torch backend skipped: {exc} ===", flush=True)
@@ -266,8 +266,9 @@ def main() -> int:
     )
     parser.add_argument(
         "--compile",
-        action="store_true",
-        help="Try torch.compile(reduce-overhead) in TorchLlmEngine (may take time).",
+        action=argparse.BooleanOptionalAction,
+        default=None,
+        help="Compiled static-cache decode on CUDA (default: on for CUDA; use --no-compile to disable).",
     )
     parser.add_argument(
         "--anynpu-hf-gpu",
