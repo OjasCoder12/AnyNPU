@@ -4,7 +4,7 @@ All notable changes to AnyNPU are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and versions use
 [Semantic Versioning](https://semver.org/).
 
-## [Unreleased]
+## [1.0.0] - 2026-12-26
 
 ### Added
 
@@ -48,6 +48,7 @@ All notable changes to AnyNPU are documented here. The format follows
 - LLM CPU performance on SmolLM-135M (Apple M1, CPU-only): previous scalar F32 engine 6.57 tok/s decode. The optimized Q4 block-64 engine (NEON SDOT, bias-corrected 4-row decode, NEON activation quantization/RMSNorm, group-3 fused attention, fused projections, cached RoPE, vectorized SiLU/softmax, 3-thread default worker pool) measured in the public 30-cycle counterbalanced benchmark: 441.5 tok/s aggregate mean vs Ollama `smollm:135m` Q4_0 (CPU llama.cpp, 4 threads) 396.2 tok/s — +11.5% aggregate, +12.3% paired median speedup, 22/30 paired cycles won, best 551.3 vs 490.6 tok/s. Raw data: `benchmarks/smollm-135m-m1-cpu.json`; reproduce with `scripts/benchmark_smollm_vs_ollama.py`. Shared-machine load varies results (a smaller 7-cycle run measured +3.5%, an earlier heavy-load run about −10%); Q4 is lossy and requires repeat penalty 1.1 for coherent greedy SmolLM output; GPU/Metal was not measured.
 - Provider selection/benchmark reports distinguish measured values from unmeasured nullable fields and no longer imply accelerator execution from provider availability; `anynpu tune` prints an execution-attribution note pointing to `anynpu profile`.
 - README documents new commands, workload-aware tuning, Rust core/LLM status and honest hardware-validation limitations.
+- Bumped to 1.0.0 as the first production release. The GitHub release ships the wheel and source archive plus prebuilt desktop apps for macOS (`.dmg`), Windows (`.exe`) and Linux (`.tar.gz`) with checksums.
 
 ## [0.5.0] - 2026-12-25
 

@@ -4,7 +4,7 @@ version = 4
 
 [[package]]
 name = "anynpu-api"
-version = "0.5.0"
+version = "1.0.0"
 dependencies = [
  "anynpu-bench",
  "anynpu-core",
@@ -14,14 +14,14 @@ dependencies = [
 
 [[package]]
 name = "anynpu-bench"
-version = "0.5.0"
+version = "1.0.0"
 dependencies = [
  "anynpu-core",
 ]
 
 [[package]]
 name = "anynpu-cli"
-version = "0.5.0"
+version = "1.0.0"
 dependencies = [
  "anynpu-api",
  "anynpu-bench",
@@ -33,18 +33,18 @@ dependencies = [
 
 [[package]]
 name = "anynpu-core"
-version = "0.5.0"
+version = "1.0.0"
 
 [[package]]
 name = "anynpu-device"
-version = "0.5.0"
+version = "1.0.0"
 dependencies = [
  "anynpu-core",
 ]
 
 [[package]]
 name = "anynpu-llm"
-version = "0.5.0"
+version = "1.0.0"
 dependencies = [
  "anynpu-core",
  "anynpu-model",
@@ -55,14 +55,14 @@ dependencies = [
 
 [[package]]
 name = "anynpu-memory"
-version = "0.5.0"
+version = "1.0.0"
 dependencies = [
  "anynpu-core",
 ]
 
 [[package]]
 name = "anynpu-model"
-version = "0.5.0"
+version = "1.0.0"
 dependencies = [
  "anynpu-core",
  "anynpu-tensor",
@@ -70,7 +70,7 @@ dependencies = [
 
 [[package]]
 name = "anynpu-python"
-version = "0.5.0"
+version = "1.0.0"
 dependencies = [
  "anynpu-api",
  "anynpu-bench",
@@ -82,21 +82,21 @@ dependencies = [
 
 [[package]]
 name = "anynpu-quant"
-version = "0.5.0"
+version = "1.0.0"
 dependencies = [
  "anynpu-core",
 ]
 
 [[package]]
 name = "anynpu-scheduler"
-version = "0.5.0"
+version = "1.0.0"
 dependencies = [
  "anynpu-core",
 ]
 
 [[package]]
 name = "anynpu-tensor"
-version = "0.5.0"
+version = "1.0.0"
 dependencies = [
  "anynpu-core",
 ]

@@ -260,7 +260,7 @@ measured for either runtime. The machine was shared and loaded (load average
 
 ## PyTorch accelerator backend (`anynpu.torch_llm`)
 
-The Rust engine above is CPU-only at 0.5.0. AnyNPU also provides a separate
+The Rust engine above is CPU-only at 1.0.0. AnyNPU also provides a separate
 PyTorch/Transformers backend, `anynpu.torch_llm.TorchLlmEngine`, selected
 automatically by `anynpu llm bench` when CUDA is available (or explicitly with
 `--backend torch --device cuda|mps|cpu`). It loads Hugging Face causal LMs,

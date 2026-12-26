@@ -56,7 +56,7 @@ references:
   "task": null,
   "source": "hf:org/resnet50-onnx",
   "created_at": "2026-01-01T00:00:00+00:00",
-  "anynpu_version": "0.5.0",
+  "anynpu_version": "1.0.0",
   "inputs": [{"name": "input", "shape": [1, 3, 224, 224], "type": "tensor(float)"}],
   "outputs": [{"name": "logits", "shape": [1, 1000], "type": "tensor(float)"}],
   "notes": ["..."]

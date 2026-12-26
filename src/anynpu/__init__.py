@@ -11,7 +11,7 @@ AnyNPU sits between AI models and the NPU vendors' software stacks:
   TorchScript and scikit-learn models.
 """
 
-__version__ = "0.5.0"
+__version__ = "1.0.0"
 
 from .capabilities import (
     BackendCapabilities,

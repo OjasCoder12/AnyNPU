@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "anynpu"
-version = "0.5.0"
+version = "1.0.0"
 description = "Cross-platform NPU runtime driver and universal model runtime: accelerated ONNX inference, low-RAM staged execution, adaptive training acceleration, auto-tuning, serving, quantization and Hugging Face/TorchScript/sklearn support."
 readme = "README.md"
 requires-python = ">=3.9"

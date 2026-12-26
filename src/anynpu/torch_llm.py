@@ -1,7 +1,7 @@
 """PyTorch/Transformers accelerator backend for AnyNPU LLM execution.
 
 The std-only Rust ``anynpu-llm`` engine is the default CPU runtime (and stays
-CPU-only at 0.5.0). This module adds an opt-in PyTorch backend that runs
+CPU-only at 1.0.0). This module adds an opt-in PyTorch backend that runs
 Hugging Face causal language models on CUDA (and MPS/CPU when available), with
 batched greedy decoding and decode-only throughput measurement.
 

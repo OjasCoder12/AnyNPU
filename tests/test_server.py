@@ -124,7 +124,7 @@ def test_health_models_status_and_auth(server_factory):
     assert status == 200
     health = json.loads(body)
     assert health["status"] == "ok"
-    assert health["anynpu_version"] == "0.5.0"
+    assert health["anynpu_version"] == "1.0.0"
     assert health["models"] == 2 and health["sessions_loaded"] == 0
 
     # /v1/* requires the bearer token.

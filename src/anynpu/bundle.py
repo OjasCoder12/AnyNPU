@@ -16,7 +16,7 @@ Manifest format::
       "task": "image-classification",   # optional (Hugging Face pipelines)
       "source": "hf:org/repo",
       "created_at": "2026-...",
-      "anynpu_version": "0.5.0"
+      "anynpu_version": "1.0.0"
     }
 """
 

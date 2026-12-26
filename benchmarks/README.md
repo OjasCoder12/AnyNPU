@@ -107,7 +107,7 @@ Caveats:
 - The 19.5k number is aggregate batched decode throughput on one T4, not
   single-stream latency and not a claim about other GPUs.
 - AnyNPU's Torch backend is PyTorch/Transformers, separate from the Rust
-  `anynpu-llm` engine (which remains CPU-only at 0.5.0); the Triton int8
+  `anynpu-llm` engine (which remains CPU-only at 1.0.0); the Triton int8
   single-stream decoder is an optional CUDA path inside the Torch backend.
 - Single-stream AnyNPU uses int8 weights (higher precision than Ollama's Q4_0)
   and greedy decoding; the batched path stays fp16. The batch-1024 comparison

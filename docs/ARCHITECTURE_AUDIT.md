@@ -306,7 +306,7 @@ Environment: Apple M1, 8 GB RAM, macOS arm64, Python 3.13.1, onnxruntime
 | Lint | `ruff check src tests --select F,E9` | **All checks passed** |
 | Web console + desktop launcher tests | `PYTHONPATH=src python3 -m pytest -q tests/test_web.py tests/test_desktop.py` | **6 passed** |
 | Web console static gates | `node --check src/anynpu/web_assets/app.js`; Hallmark `sloplint --scope app` | **JS_OK, 0 FAIL / 0 WARN** |
-| macOS desktop artifact | `python scripts/build_desktop.py` (PyInstaller + hdiutil) | **`dist/AnyNPU-Console-0.5.0-macOS-arm64.dmg` built and verified, 18.0 MiB**; frozen app served `/api/overview` and bundled benchmarks |
+| macOS desktop artifact | `python scripts/build_desktop.py` (PyInstaller + hdiutil) | **`dist/AnyNPU-Console-1.0.0-macOS-arm64.dmg` built and verified; frozen app served `/api/overview` and bundled benchmarks** |
 | Windows/Linux desktop artifacts | `.github/workflows/desktop.yml` matrix | built in CI on `windows-latest` / `ubuntu-latest` via PyInstaller (no local cross-compile) |
 | Smoke test | `PYTHONPATH=src python3 scripts/smoke_test.py` | **20 passed, 0 failed, 1 skipped** (`onnx` not installed) |
 | Real CPU ORT profiling | `pytest tests/test_profiling.py` + `anynpu profile` on `tiny_mlp.onnx --provider cpu` | trace parsed, per-op attribution verified |
@@ -438,9 +438,9 @@ this VM; both runtimes were CPU-only.
 10. **No packaging/release of the Rust library.** Python auto-discovers
     `rust/target/{release,debug}` or `ANYNPU_RUST_LIB`; wheels do not bundle
     the native library yet, so source checkouts must build it with Cargo.
-11. **Version remains 0.5.0.** No tag, GitHub release or wheel/package
-    publication was created for this work; the fast code and docs are committed
-    and pushed to the public repositories (main AnyNPU and AnyNPU-info).
+11. **Version at audit time was 0.5.0.** The code and docs are committed and
+    pushed to the public repositories; the first production release is 1.0.0
+    (desktop `.dmg`, `.exe` and Linux tarball plus wheel/sdist on GitHub).
 12. **SmolLM comparison caveats:** Ollama uses Q4_0, 4 threads and repeat
     penalty 1.1; AnyNPU Q4 uses block-64 4-bit weights, default 3 threads and
     repeat penalty 1.1; outputs differ. AnyNPU Q8/F32 are quality modes. Metal

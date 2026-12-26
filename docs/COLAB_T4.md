@@ -4,7 +4,7 @@ This page gives copy-paste Colab cells for a Tesla T4 16 GB runtime.
 
 **What runs where:** AnyNPU now has two LLM backends:
 
-- `rust` — the std-only Rust `anynpu-llm` engine, CPU-only at 0.5.0.
+- `rust` — the std-only Rust `anynpu-llm` engine, CPU-only at 1.0.0.
 - `torch` — the PyTorch/Transformers accelerator backend
   (`anynpu.torch_llm.TorchLlmEngine`) for CUDA/MPS/CPU. `anynpu llm bench`
   defaults to `--backend auto`, which chooses Torch CUDA when a GPU is

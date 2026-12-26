@@ -57,14 +57,14 @@ def test_version_flag(capsys):
         main(["--version"])
     assert info.value.code == 0
     out = capsys.readouterr().out
-    assert out.strip() == "anynpu 0.5.0"
+    assert out.strip() == "anynpu 1.0.0"
 
 
 def test_doctor_json_without_training(capsys):
     code, out, err = _run(capsys, ["doctor", "--json", "--no-training"])
     assert code == 0
     payload = json.loads(out)
-    assert payload["anynpu_version"] == "0.5.0"
+    assert payload["anynpu_version"] == "1.0.0"
     assert "platform" in payload and "hardware" in payload and "runtime" in payload
     provider_ids = [row["id"] for row in payload["providers"]]
     assert "coreml" in provider_ids and "cpu" in provider_ids and "openvino" in provider_ids

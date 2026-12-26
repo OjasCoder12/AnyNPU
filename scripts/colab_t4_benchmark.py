@@ -4,7 +4,7 @@
 Two AnyNPU backends are measured:
 
 1. Rust ``anynpu-llm`` CPU engine (Q4 block-64, greedy, repeat penalty 1.1),
-   swept over CPU thread counts. It remains CPU-only at 0.5.0.
+   swept over CPU thread counts. It remains CPU-only at 1.0.0.
 2. AnyNPU's PyTorch accelerator backend (``anynpu.torch_llm.TorchLlmEngine``),
    using PyTorch + Transformers on CUDA/MPS/CPU. On CUDA with default
    ``--compile``, batch 1 uses the Triton int8 CUDA-graph single-stream decoder
@@ -60,7 +60,7 @@ def benchmark_anynpu_cpu(args: argparse.Namespace, ids: List[int]) -> Dict[str, 
     from anynpu.llm import RustLlmEngine, benchmark_generation
 
     threads_list = _cpu_candidates(args.cpu_threads)
-    print("\n=== AnyNPU Rust LLM engine (CPU-only at 0.5.0) ===", flush=True)
+    print("\n=== AnyNPU Rust LLM engine (CPU-only at 1.0.0) ===", flush=True)
     print(
         f"model={args.model} quant=q4_block64 max_tokens={args.cpu_max_tokens} "
         f"runs={args.cpu_runs} warmup={args.cpu_warmup} prompt_ids={ids}",

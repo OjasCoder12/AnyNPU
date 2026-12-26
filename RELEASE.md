@@ -49,9 +49,9 @@ The public release run additionally checks:
 2. Tag and push:
 
    ```bash
-   git tag -a v0.5.0 -m "AnyNPU 0.5.0"
+   git tag -a v1.0.0 -m "AnyNPU 1.0.0"
    git push origin main
-   git push origin v0.5.0
+   git push origin v1.0.0
    ```
 
 3. `.github/workflows/release.yml` runs on the tag:
@@ -61,12 +61,28 @@ The public release run additionally checks:
    - writes `SHA256SUMS`,
    - creates (or updates) the GitHub Release and attaches all files with
      automatically generated release notes.
+4. `.github/workflows/desktop.yml` builds the desktop apps for that commit on
+   `macos-latest`, `windows-latest` and `ubuntu-latest`. Download those
+   artifacts and attach the `.dmg`, `.exe`, `.tar.gz` and their
+   `SHA256SUMS-*.txt` files to the release:
+
+   ```bash
+   gh release upload v1.0.0 \
+     AnyNPU-Console-1.0.0-macOS-arm64.dmg \
+     AnyNPU-Console-1.0.0-windows-x86_64.exe \
+     AnyNPU-Console-1.0.0-linux-x86_64.tar.gz \
+     SHA256SUMS-macOS-arm64.txt SHA256SUMS-windows-x86_64.txt SHA256SUMS-linux-x86_64.txt \
+     --clobber
+   ```
+
+   Then update the release notes with `gh release edit v1.0.0 --notes-file
+   RELEASE_NOTES.md` if a curated announcement is wanted.
 
 The workflow needs `contents: write`, which is declared in the workflow file
 and uses the repository's `GITHUB_TOKEN`.
 
 You can also run the workflow manually from **Actions → Release → Run
-workflow** and enter an existing tag (for example `v0.5.0`).
+workflow** and enter an existing tag (for example `v1.0.0`).
 
 ## Publishing manually (without Actions)
 
@@ -79,20 +95,20 @@ workflow** and enter an existing tag (for example `v0.5.0`).
    ```
 
 2. On GitHub: **Releases → Draft a new release**, choose the tag
-   (for example `v0.5.0`), title `AnyNPU 0.5.0`, paste/adapt
-   `releases/v0.5.0/release-notes.md`, and attach:
+   (for example `v1.0.0`), title `AnyNPU 1.0.0`, paste/adapt
+   `releases/v1.0.0/release-notes.md`, and attach:
    - `anynpu-<version>-py3-none-any.whl`
    - `anynpu-<version>.tar.gz`
    - `SHA256SUMS`
-3. Publish the release. The prebuilt `releases/v0.5.0/` directory in the
+3. Publish the release. The prebuilt `releases/v1.0.0/` directory in the
    public release bundle already contains these files.
 
 ## Installing from a GitHub Release
 
 ```bash
-pip install "anynpu-0.5.0-py3-none-any.whl[coreml]"   # or [qnn], [openvino], [ort], [cuda] ...
+pip install "anynpu-1.0.0-py3-none-any.whl[coreml]"   # or [qnn], [openvino], [ort], [cuda] ...
 # or
-pip install "anynpu-0.5.0.tar.gz[ort]"
+pip install "anynpu-1.0.0.tar.gz[ort]"
 ```
 
 Verify checksums before installing from untrusted networks:
