@@ -101,15 +101,20 @@ with its default runtime and only `num_predict=32` set:
 
 | Runtime | Config | Median tok/s | Best tok/s | GPU util |
 |---|---|---|---|---|
-| AnyNPU Torch | batch 1024, 32 tokens, fp16 | **20,238.96** | **20,526.27** | 97.0% avg / 100% max |
-| AnyNPU Torch | batch 1536, 32 tokens | 19,962.19 | 20,013.58 | 99.8% avg / 100% max |
-| AnyNPU Torch | batch 1 (single stream) | 33.32 | 33.75 | 27.8% avg / 32% max |
-| Ollama `smollm:135m` | single-stream, default runtime | 521.51 | 589.13 | — |
+| AnyNPU Torch | batch 1536, 32 tokens, fp16 | **21,548.32** | **21,597.28** | 99.8% avg / 100% max |
+| AnyNPU Torch | batch 1024, 32 tokens | 19,614.47 | 20,113.63 | 86.8% avg / 100% max |
+| AnyNPU Torch | batch 1 (single stream), compiled static KV-cache | 118.91 | 122.22 | 42.2% avg / 43% max |
+| AnyNPU Torch | batch 1 earlier same-commit verification | 151.67 | 165.14 | 52.5% avg / 60% max |
+| Ollama `smollm:135m` | single-stream, default runtime | 515.83 | 544.02 | — |
 
-The 20k+ figure is **batched aggregate** decode throughput, not single-stream
-latency; on a single stream Ollama is faster (521.5 vs 33.3 tok/s).
-Repeated AnyNPU T4 runs measured 20.0k–22.4k tok/s at batch 1024–1536. Raw
-data, full configuration, charts and reproduction are in
+The 21.5k figure is **batched aggregate** decode throughput, not single-stream
+latency. Single-stream AnyNPU Torch now uses compiled static KV-cache
+generation (`torch.compile` CUDA graphs, default on CUDA) and rose from
+33.32 tok/s to 118.91 tok/s median (151.67 earlier verification), but Ollama is
+still faster on one stream (515.83 vs 118.91 tok/s, 4.34×) mainly because it
+runs Q4_0 weights with fused llama.cpp CUDA kernels while AnyNPU runs fp16.
+Repeated batched AnyNPU T4 runs measured 18.6k–21.8k tok/s at batch
+1024–1536. Raw data, full configuration, charts and reproduction are in
 [`benchmarks/README.md`](../benchmarks/README.md),
 [`benchmarks/smollm-135m-t4-colab.json`](../benchmarks/smollm-135m-t4-colab.json),
 and [`docs/COLAB_T4.md`](COLAB_T4.md).

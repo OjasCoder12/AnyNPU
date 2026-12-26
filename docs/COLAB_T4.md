@@ -10,17 +10,23 @@ This page gives copy-paste Colab cells for a Tesla T4 16 GB runtime.
   defaults to `--backend auto`, which chooses Torch CUDA when a GPU is
   available, Rust on ARM CPUs, and Torch on other CPUs.
 
-On a Colab Tesla T4, the Torch backend measured **20,238.96 tok/s median
-aggregate decode throughput at batch 1024 and 32 generated tokens, 97.0%
-average / 100% max GPU utilization** (best 20,526.27; verification runs
-reached 21,885, 22,123 and 22,220 tok/s). Ollama on the same T4 measured
-**521.51 tok/s median single-stream** over 30 cycles. See
+On a Colab Tesla T4, the Torch backend measured **21,548.32 tok/s median
+aggregate decode throughput at batch 1536 and 32 generated tokens, 99.8%
+average / 100% max GPU utilization** (verification runs: 20,917.87 tok/s at
+batch 1024, 18,589.17 tok/s at batch 1024 with 64 tokens, and 21,187.7 tok/s
+at batch 1536). Ollama on the same T4 measured **515.83 tok/s median
+single-stream** / 544.02 best over 30 cycles. See
 [`benchmarks/README.md`](../benchmarks/README.md) and
 [`benchmarks/smollm-135m-t4-colab.json`](../benchmarks/smollm-135m-t4-colab.json).
 
-The 20k figure is batched aggregate throughput, not single-user latency:
-single-stream (batch 1) measured 33.32 tok/s for AnyNPU Torch vs 521.51 tok/s
-for Ollama.
+The 21.5k figure is batched aggregate throughput, not single-user latency:
+single-stream (batch 1) now uses compiled static KV-cache generation
+(`torch.compile` CUDA graphs, enabled by default on CUDA; `--no-compile`
+disables it) and measured 118.91 tok/s median / 122.22 best in the sweep
+(151.67 median / 165.14 best in an earlier same-commit verification), up from
+33.32 tok/s for the old eager Python decode loop. Ollama is still faster
+single-stream (515.83 vs 118.91 tok/s, 4.34×) mainly because it runs Q4_0
+weights with fused llama.cpp CUDA kernels while AnyNPU runs fp16.
 
 ## 1. Check the runtime and GPU
 
@@ -54,11 +60,13 @@ snapshot_download("HuggingFaceTB/SmolLM-135M", local_dir="/content/SmolLM-135M")
 PY
 ```
 
-## 4. AnyNPU 20k+ benchmark on the T4
+## 4. AnyNPU 21k+ benchmark on the T4
 
 The command below runs the Torch accelerator backend and sweeps batch sizes;
-batch 1 shows single-stream speed and batch 1024/1536 show saturated aggregate
-throughput:
+batch 1 uses compiled static-cache generation (single-stream) and batch
+1024/1536 show saturated aggregate throughput. On CUDA, `--compile` defaults
+to on; the first compiled call takes about 60 s on the Colab 2-vCPU runtime
+(not counted in timed decode). Use `--no-compile` to disable it:
 
 ```python
 !cd /content/AnyNPU && PYTHONPATH=src python -m anynpu llm bench /content/SmolLM-135M \
@@ -124,11 +132,15 @@ runtime settings):
 - AnyNPU's Rust `anynpu-llm` engine remains CPU-only (`gpu_offload_and_hybrid_execution:
   not_implemented`); the GPU execution comes from the separate PyTorch backend
   (`anynpu.torch_llm`).
-- The 20k+ number is aggregate tokens/s across 1,024 concurrent sequences in
-  decode-only timing, not a single-stream latency claim.
-- On a single stream, Ollama is faster than AnyNPU Torch (521.5 vs
-  33.3 tok/s) because AnyNPU's Python decode loop is host-bound.
-- Ollama sometimes stops early at EOS (`eval_count` 7–18 instead of 32);
+- The 21.5k number is aggregate tokens/s across 1,024–1,536 concurrent
+  sequences in decode-only timing, not a single-stream latency claim.
+- On a single stream, Ollama is still faster than AnyNPU Torch (515.83 vs
+  118.91 tok/s here; 151.67 tok/s in an earlier same-commit run). The gap is
+  weight precision and fused kernels (Ollama Q4_0 ~86 MiB vs AnyNPU fp16
+  ~270 MB), not the Python decode loop: compiled static KV-cache generation
+  replaced the host-bound manual loop and raised single-stream throughput
+  about 3.6–4.6× over the previous 33.32 tok/s.
+- Ollama sometimes stops early at EOS (`eval_count` 11–17 instead of 32);
   its tokens/s is still computed from `eval_count / eval_duration`.
-- Colab T4 clocks/load vary; repeated AnyNPU runs measured 20.0k–22.4k tok/s
-  at batch 1024–1536.
+- Colab T4 clocks/load vary; repeated batched AnyNPU runs measured
+  18.6k–21.8k tok/s at batch 1024–1536.

@@ -63,7 +63,7 @@ def plot_scaling(data: dict, output: Path) -> None:
     style_axis(
         ax,
         "Colab Tesla T4: AnyNPU Torch accelerator backend batch scaling",
-        "SmolLM-135M fp16, decode-only, max_tokens=32, prompt Hello; dashed line = Ollama single-stream",
+        "SmolLM-135M fp16, decode-only, max_tokens=32; batch 1 compiled static KV-cache, batch >1 batched decode; dashed = Ollama single-stream",
     )
     ax.plot(
         batches,
@@ -162,6 +162,7 @@ def plot_scaling(data: dict, output: Path) -> None:
 def plot_comparison(data: dict, output: Path) -> None:
     anynpu = data["anynpu_torch"]
     best = anynpu["best"]["median_tokens_per_s"]
+    best_batch = anynpu["best"]["batch"]
     single = anynpu["single"]["median_tokens_per_s"]
     ollama = data["ollama"]["summary"]["median_tokens_per_s"]
     ratio = data["comparison"]["aggregate_peak_ratio_anynpu_over_ollama"]
@@ -171,10 +172,10 @@ def plot_comparison(data: dict, output: Path) -> None:
     style_axis(
         ax1,
         "Batched / aggregate throughput",
-        "Maxed AnyNPU (batch 1024, 32 tokens) vs Ollama single-stream",
+        f"Peak AnyNPU (batch {best_batch}, 32 tokens) vs Ollama single-stream",
     )
     bars = ax1.bar(
-        ["AnyNPU Torch\nbatch 1024", "Ollama\nsingle-stream"],
+        [f"AnyNPU Torch\nbatch {best_batch}", "Ollama\nsingle-stream"],
         [best, ollama],
         color=[ANYNPU_COLOR, OLLAMA_COLOR],
         width=0.55,
@@ -207,7 +208,7 @@ def plot_comparison(data: dict, output: Path) -> None:
     style_axis(
         ax2,
         "Single-stream throughput",
-        "Same model, batch 1; Ollama's default runtime is much lower-latency here",
+        "Same model, batch 1: compiled static-cache fp16 vs Ollama Q4_0 runtime",
     )
     bars2 = ax2.bar(
         ["AnyNPU Torch\nbatch 1", "Ollama\nsingle-stream"],
@@ -242,7 +243,7 @@ def plot_comparison(data: dict, output: Path) -> None:
     fig.text(
         0.01,
         0.01,
-        "Data: benchmarks/smollm-135m-t4-colab.json · Colab T4, same SmolLM-135M model, prompt Hello, 32 generated tokens",
+        "Data: benchmarks/smollm-135m-t4-colab.json · Colab T4, SmolLM-135M (AnyNPU fp16 vs Ollama Q4_0), prompt Hello, 32 generated tokens",
         fontsize=8,
         color=MUTED_COLOR,
     )

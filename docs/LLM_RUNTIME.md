@@ -273,15 +273,18 @@ prompt `Hello`, `max_new_tokens=32`, decode-only tokens/s):
 
 | Backend / setting | Median tok/s | Best tok/s | Notes |
 |---|---|---|---|
-| AnyNPU Torch, batch 1024, 32 tokens | **20,238.96** | **20,526.27** | 97.0% avg / 100% max GPU utilization, 1,995 MiB VRAM |
-| AnyNPU Torch, batch 1536, 32 tokens | 19,962.19 | 20,013.58 | verification run: 22,123.13 tok/s, 99.7–100% GPU util |
-| AnyNPU Torch, batch 1024, 64 tokens | 20,029.64 | 20,151.1 | verification run, 98.6–100% GPU util |
-| AnyNPU Torch, batch 1 (single stream) | 33.32 | 33.75 | Python decode loop is host-bound |
-| Ollama `smollm:135m` on same T4 | 521.51 | 589.13 | 30 cycles, default runtime, `num_predict=32` |
+| AnyNPU Torch, batch 1536, 32 tokens | **21,548.32** | **21,597.28** | 99.8% avg / 100% max GPU utilization, 2,973 MiB VRAM |
+| AnyNPU Torch, batch 1024, 32 tokens | 19,614.47 | 20,113.63 | 86.8% avg / 100% max GPU util; verification run: 20,917.87 tok/s |
+| AnyNPU Torch, batch 1024, 64 tokens | 18,589.17 | 19,077.33 | verification run, 94.7–100% GPU util |
+| AnyNPU Torch, batch 1 (single stream) | 118.91 | 122.22 | compiled static KV-cache generate (`torch.compile` CUDA graphs, default on CUDA); 151.67 / 165.14 tok/s earlier same-commit verification |
+| Ollama `smollm:135m` on same T4 | 515.83 | 544.02 | 30 cycles, default runtime, `num_predict=32` |
 
-**Honest comparison:** AnyNPU Torch crosses 20k tokens/s as *batched aggregate*
-throughput; it is not single-stream latency. On one stream Ollama is
-faster (521.5 vs 33.3 tok/s). Reproduce with
+**Honest comparison:** AnyNPU Torch reaches ~21.5k tokens/s as *batched
+aggregate* throughput; it is not single-stream latency. Single-stream improved
+from 33.32 tok/s to 118.91 tok/s (151.67 earlier verification) with the
+compiled static KV-cache path, but Ollama remains faster on one stream
+(515.83 vs 118.91 tok/s, 4.34×) mainly because it runs Q4_0 weights (~86 MiB)
+with fused llama.cpp CUDA kernels while AnyNPU runs fp16 (~270 MB). Reproduce with
 `PYTHONPATH=src python -m anynpu llm bench /content/SmolLM-135M --backend torch --device cuda --prompt Hello --batch-sizes 1,8,32,64,128,256,512,1024,1536 --max-tokens 32 --runs 2 --warmup 2 --json`.
 See [docs/COLAB_T4.md](COLAB_T4.md) and
 [benchmarks/README.md](../benchmarks/README.md) for the full method, Ollama
@@ -291,7 +294,7 @@ comparison, raw data and charts.
 
 | Feature | Status | Evidence |
 |---|---|---|
-| PyTorch accelerator backend (`anynpu.torch_llm`, CUDA/MPS/CPU) | `IMPLEMENTED AND VERIFIED` on Tesla T4 CUDA and CPU | Real SmolLM-135M T4 run: 20,239 tok/s aggregate at batch 1024, 97–100% GPU utilization; CLI/tests cover CPU path |
+| PyTorch accelerator backend (`anynpu.torch_llm`, CUDA/MPS/CPU) | `IMPLEMENTED AND VERIFIED` on Tesla T4 CUDA and CPU | Real SmolLM-135M T4 run: 21,548 tok/s aggregate at batch 1536, 99.8–100% GPU utilization; compiled static KV-cache single-stream 118.9–151.7 tok/s; CLI/tests cover CPU path |
 | Transformer architecture detection (`llama`/`mistral`/`qwen2`/`smollm`) | `IMPLEMENTED AND VERIFIED` | `cargo test --workspace`; real SmolLM-135M config |
 | SafeTensors F32/F16/BF16 loading, SHA-256 manifest | `IMPLEMENTED AND VERIFIED` | Rust unit tests, SmolLM-135M load |
 | Llama-style prefill/decode (RMSNorm, RoPE, GQA, SwiGLU, causal mask) | `IMPLEMENTED AND VERIFIED` | Incremental decode equals full forward test; SmolLM-135M CPU generation on Apple M1 |

@@ -78,7 +78,7 @@ optimizer-step and autocast probe.
 | Rust model integrity (`anynpu-model`) | `IMPLEMENTED AND VERIFIED` | SafeTensors F32/F16/BF16 tests and SHA-256 manifest verification |
 | Rust scheduler and benchmark stats | `IMPLEMENTED AND VERIFIED` | Continuous-batching, chunked prefill, priorities, backpressure, bootstrap CI tests |
 | Rust LLM engine on CPU (`anynpu-llm`) | `IMPLEMENTED AND VERIFIED` on CPU | Rust tests plus real SmolLM-135M (Llama architecture, 30 layers) F32/Q8/Q4 forward/decode on Apple M1 CPU via the C ABI; public 30-cycle benchmark measured 441.5 vs Ollama CPU 396.2 tok/s aggregate mean (+11.5%, +12.3% paired median, 22/30 wins); shared-machine load varies results |
-| PyTorch accelerator LLM backend (`anynpu.torch_llm`) | `IMPLEMENTED AND VERIFIED` on CUDA (Tesla T4) and CPU | Real SmolLM-135M fp16 run on Colab T4: 20,238.96 tok/s median aggregate at batch 1024, 32 tokens, 97.0% avg / 100% max GPU utilization; Ollama on the same T4 measured 521.51 tok/s single-stream (repeated AnyNPU runs 20.0k–22.4k) |
+| PyTorch accelerator LLM backend (`anynpu.torch_llm`) | `IMPLEMENTED AND VERIFIED` on CUDA (Tesla T4) and CPU | Real SmolLM-135M fp16 run on Colab T4: 21,548.32 tok/s median aggregate at batch 1536, 32 tokens, 99.8% avg / 100% max GPU utilization; Ollama on the same T4 measured 515.83 tok/s single-stream (verification runs 18.6k–21.8k tok/s); compiled static KV-cache single-stream 118.9–151.7 tok/s |
 | Rust LLM architectures `llama`, `mistral`, `qwen2`, `smollm` | `IMPLEMENTED AND VERIFIED` at CPU execution level | Tests cover architecture detection/config validation/forward; real SmolLM-135M run done |
 | ARMv8.2 SDOT Q4/Q8 kernels + persistent worker pool | `IMPLEMENTED AND VERIFIED` on Apple M1 aarch64 | Kernel accuracy tests (4-row decode paths vs scalar reference), thread determinism, measured throughput; portable scalar fallback on other CPUs |
 | Q4 accuracy on tiny models | `PARTIALLY IMPLEMENTED` | Q4 block-64 SmolLM-135M greedy output degenerates without repeat penalty; coherent with `--repeat-penalty 1.1`; Q8/F32 remain quality references |
@@ -95,7 +95,7 @@ optimizer-step and autocast probe.
 |---|---|---|
 | CPU (Apple M1 here) | `IMPLEMENTED AND VERIFIED` (optimized CPU engine: NEON SDOT Q4/Q8 block-64, NEON activation quantization/RMSNorm, group-3 fused attention, fused projections, cached RoPE, vectorized activations, 3-thread default worker pool) | SmolLM-135M F32/Q8/Q4 generation done; public 30-cycle benchmark: 441.5 vs Ollama CPU 396.2 tok/s aggregate mean (+11.5%, +12.3% paired median, 22/30 wins); shared-machine load can reverse the order |
 | CPU (other architectures) | `IMPLEMENTED, HARDWARE VALIDATION PENDING` | Pure-Rust scalar fallback and generic paths exist; optimized kernels/tests run only on arm64 macOS here |
-| GPU | `IMPLEMENTED AND VERIFIED` via PyTorch accelerator backend (`anynpu.torch_llm`) on Tesla T4 CUDA | 20,239 tok/s median aggregate at batch 1024, 97–100% GPU utilization; Rust `anynpu-llm` engine itself remains CPU-only |
+| GPU | `IMPLEMENTED AND VERIFIED` via PyTorch accelerator backend (`anynpu.torch_llm`) on Tesla T4 CUDA | 21,548 tok/s median aggregate at batch 1536, 99.8–100% GPU utilization; Ollama same-T4 single-stream 515.83 tok/s; compiled static-cache single-stream 118.9–151.7 tok/s; Rust `anynpu-llm` engine itself remains CPU-only |
 | NPU | `NOT IMPLEMENTED` | No NPU LLM backend; ORT path handles ONNX models only |
 
 ## Known hardware compatibility caveats
