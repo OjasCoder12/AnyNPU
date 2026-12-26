@@ -1,0 +1,94 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>anynpu console</title>
+  <meta name="description" content="Local console for AnyNPU: benchmark results, local model generation and system status.">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Instrument+Serif&family=Geist:wght@400;500&family=Geist+Mono:wght@400&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="/app.css">
+</head>
+<body>
+  <header class="topbar">
+    <div class="topbar-inner">
+      <a class="brand" href="#benchmarks" aria-label="anynpu console, benchmarks">anynpu <span class="brand-sub">console</span></a>
+      <nav class="tabs" role="tablist" aria-label="console sections">
+        <button class="tab" id="tab-benchmarks" type="button" role="tab" aria-selected="true" aria-controls="panel-benchmarks" data-view="benchmarks">benchmarks</button>
+        <button class="tab" id="tab-generate" type="button" role="tab" aria-selected="false" aria-controls="panel-generate" data-view="generate" tabindex="-1">generate</button>
+        <button class="tab" id="tab-system" type="button" role="tab" aria-selected="false" aria-controls="panel-system" data-view="system" tabindex="-1">system</button>
+      </nav>
+    </div>
+  </header>
+
+  <main class="shell">
+    <noscript>
+      <p class="state">This console reads live data from the local AnyNPU server. Enable JavaScript and reload, or read the JSON files in benchmarks directly.</p>
+    </noscript>
+
+    <section class="view" id="panel-benchmarks" role="tabpanel" aria-labelledby="tab-benchmarks" tabindex="-1">
+      <div class="view-head">
+        <h1>measured on a Tesla T4</h1>
+        <p class="lead">AnyNPU Torch is faster than Ollama single-stream on the same T4, and scales past 19,000 tokens per second batched.</p>
+        <p class="source" id="benchmarks-source">source: benchmarks/smollm-135m-t4-colab.json</p>
+      </div>
+      <div id="benchmarks-body" class="stack" aria-live="polite">
+        <p class="state">loading benchmarks…</p>
+      </div>
+    </section>
+
+    <section class="view" id="panel-generate" role="tabpanel" aria-labelledby="tab-generate" tabindex="-1" hidden>
+      <div class="view-head">
+        <h1>run a local model</h1>
+        <p class="lead">Send a prompt to a local model directory through the AnyNPU Torch or Rust engine.</p>
+      </div>
+      <div class="layout-split">
+        <form class="well form" id="generate-form" novalidate>
+          <div class="field">
+            <label for="model">model directory</label>
+            <input id="model" name="model" type="text" placeholder="/path/to/SmolLM-135M" autocomplete="off" spellcheck="false" required>
+          </div>
+          <div class="form-row">
+            <div class="field">
+              <label for="backend">backend</label>
+              <select id="backend" name="backend">
+                <option value="auto">auto</option>
+                <option value="torch">torch</option>
+                <option value="rust">rust</option>
+              </select>
+            </div>
+            <div class="field">
+              <label for="max-tokens">max tokens</label>
+              <input id="max-tokens" name="max_tokens" type="number" min="1" max="256" step="1" inputmode="numeric" value="32" required>
+            </div>
+          </div>
+          <div class="field">
+            <label for="prompt">prompt</label>
+            <textarea id="prompt" name="prompt" rows="4" spellcheck="false" required>Hello</textarea>
+          </div>
+          <div class="form-actions">
+            <button class="btn btn--primary" id="generate-button" type="submit">generate</button>
+            <span class="readout" id="generate-status" role="status"></span>
+          </div>
+        </form>
+        <div class="well output-well" id="generate-output" aria-live="polite">
+          <p class="state">No response yet. Enter a local model directory and a prompt, then generate.</p>
+        </div>
+      </div>
+    </section>
+
+    <section class="view" id="panel-system" role="tabpanel" aria-labelledby="tab-system" tabindex="-1" hidden>
+      <div class="view-head">
+        <h1>system and backends</h1>
+        <p class="lead">Live status reported by the local AnyNPU process.</p>
+      </div>
+      <div class="well" id="system-body" aria-live="polite">
+        <p class="state">loading system status…</p>
+      </div>
+    </section>
+  </main>
+
+  <script src="/app.js" defer></script>
+</body>
+</html>

@@ -47,7 +47,7 @@ anynpu = "anynpu.cli:main"
 where = ["src"]
 
 [tool.setuptools.package-data]
-anynpu = ["assets/*.onnx"]
+anynpu = ["assets/*.onnx", "web_assets/*"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

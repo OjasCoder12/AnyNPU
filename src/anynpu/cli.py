@@ -1698,6 +1698,34 @@ def cmd_serve(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_web(args: argparse.Namespace) -> int:
+    """Run the local AnyNPU web console."""
+    from .web import create_web_server
+
+    server = create_web_server(
+        host=args.host,
+        port=args.port,
+        model=args.model,
+        benchmarks_dir=args.benchmarks_dir,
+        quiet=args.quiet,
+    )
+    host, port = server.server_address[0], server.server_address[1]
+    print(f"AnyNPU web console {__version__} listening on http://{host}:{port}", flush=True)
+    if args.host in ("127.0.0.1", "localhost"):
+        print("Loopback only. Press Ctrl+C to stop.", flush=True)
+    try:
+        server.serve_forever(poll_interval=0.25)
+    except KeyboardInterrupt:
+        print("\nStopping AnyNPU web console...", flush=True)
+    finally:
+        server.server_close()
+        try:
+            server.console.close()
+        except Exception:
+            pass
+    return 0
+
+
 def cmd_tuning(args: argparse.Namespace) -> int:
     path = tuning_cache_path()
     if args.clear:
@@ -2177,6 +2205,21 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--preload", action="store_true", help="Create warm sessions for every model before serving.")
     p.add_argument("--quiet", action="store_true", help="Suppress per-request log lines.")
     p.set_defaults(func=cmd_serve)
+
+    p = sub.add_parser(
+        "web",
+        help="Run the local AnyNPU web console (benchmarks, local generation, backend status).",
+    )
+    p.add_argument("--host", default="127.0.0.1", help="Bind address (default: 127.0.0.1, loopback only).")
+    p.add_argument("--port", type=int, default=8766, help="Bind port (default: 8766; 0 picks a free port).")
+    p.add_argument("--model", default=None, help="Default local model directory for the generate tab.")
+    p.add_argument(
+        "--benchmarks-dir",
+        default=None,
+        help="Directory holding benchmark JSON files (default: auto-detect benchmarks/).",
+    )
+    p.add_argument("--quiet", action="store_true", help="Suppress per-request log lines.")
+    p.set_defaults(func=cmd_web)
 
     p = sub.add_parser("tuning", help="Show or clear the auto-tuning cache.")
     p.add_argument("--clear", action="store_true", help="Delete the tuning cache.")

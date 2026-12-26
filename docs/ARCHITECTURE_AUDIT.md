@@ -300,8 +300,8 @@ Environment: Apple M1, 8 GB RAM, macOS arm64, Python 3.13.1, onnxruntime
 |---|---|---|
 | Rust workspace | `cd rust && cargo test --workspace` | **81 passed, 0 failed** |
 | Rust release build | `cd rust && cargo build --release --workspace` | success (`anynpu-rs`, `libanynpu_python.dylib`) |
-| Python base suite | `PYTHONPATH=src python3 -m pytest -q` | **362 passed, 24 skipped** (skips require optional `onnx` for prepare/low-RAM/TorchScript-onnx tests) |
-| Python with optional tools installed | `PYTHONPATH=/tmp/anynpu-tools:src python3 -m pytest -q` | **386 passed** |
+| Python base suite | `PYTHONPATH=src python3 -m pytest -q` | **365 passed, 24 skipped** (skips require optional `onnx` for prepare/low-RAM/TorchScript-onnx tests) |
+| Python with optional tools installed | `PYTHONPATH=/tmp/anynpu-tools:src python3 -m pytest -q` | **389 passed** |
 | New audit/feature tests | 6 new test files | **41 passed** |
 | Lint | `ruff check src tests --select F,E9` | **All checks passed** |
 | Smoke test | `PYTHONPATH=src python3 scripts/smoke_test.py` | **20 passed, 0 failed, 1 skipped** (`onnx` not installed) |
