@@ -63,7 +63,7 @@ anynpu run     model.npu.onnx --input x=@input.npy --output result.npz
 # Persistent local API: warm sessions + JSON/NPZ for any language
 anynpu serve model=model.npu.onnx --cache --preload
 
-# Local web console: benchmark dashboard, local LLM generation, backend status
+# Local web console: chat, benchmark dashboard, local LLM generation, backend status
 anynpu web --model /path/to/SmolLM-135M
 
 # Same console as a desktop launcher (opens the browser + control window)
@@ -195,8 +195,8 @@ All commands accept `--json` where noted and print plain, script-friendly text o
 | `anynpu infer MODEL [INPUTS...] [options]` | Universal inference: ONNX/bundles (NPU driver), Hugging Face pipelines (text/vision/audio), TorchScript, scikit-learn (with `--proba`). |
 | `anynpu prepare MODEL -o OUT.onnx [--format qdq\|dynamic\|none]` | Make a model NPU-ready: fix dynamic shapes (`--batch-size`, `--shape`) and/or QDQ-quantize with `--calibration` or synthetic data. |
 | `anynpu serve [NAME=]MODEL [...] [options]` | Run the persistent local NPU HTTP server with warm sessions, token auth and JSON/NPZ API. |
-| `anynpu web [options]` | Run the local loopback web console: benchmark dashboard with searchable/sortable results table and exports, live benchmark runner, local model generation (Torch/Rust) with model suggestions and session history, and system/backend status. See [docs/WEB.md](docs/WEB.md). |
-| `anynpu-desktop [options]` | Start the same local console from a desktop launcher (opens the browser and a small control window), or run the packaged `.dmg` / `.exe` / Linux tarball. See [docs/DESKTOP.md](docs/DESKTOP.md). |
+| `anynpu web [options]` | Run the local loopback web console: multi-turn local model chat with conversations, system prompts, regenerate and Markdown export, benchmark dashboard with searchable/sortable results table and exports, live benchmark runner, local model generation (Torch/Rust) with model suggestions and session history, and system/backend status. See [docs/WEB.md](docs/WEB.md). |
+| `anynpu-desktop [options]` | Start the same local console from a desktop launcher (opens the browser and a small control window), or run the packaged desktop app: macOS `.dmg` (arm64/x86_64), Windows `.exe` (x64/ARM64) or Linux `.tar.gz` (x86_64/ARM64). See [docs/DESKTOP.md](docs/DESKTOP.md). |
 | `anynpu run MODEL [options]` | Run inference on the best provider with fallback and tuning-cache support. `--low-memory [--stage-mb N] [--memory-budget-mb N] [--max-loaded-stages N]` stages the model on disk and loads only the needed part. |
 | `anynpu lowram prepare MODEL [-o DIR] [--stage-mb N] [--stage-bytes N]` | Split an ONNX model/bundle into disk-backed stage files for low-RAM execution (needs `onnx`). |
 | `anynpu lowram info PLAN [--json]` | Show stages, sizes, inputs/outputs and notes of a low-RAM plan. |

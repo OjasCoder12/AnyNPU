@@ -2,8 +2,18 @@
 
 `anynpu web` starts a local, loopback-only web app for the project. It uses
 the Python standard library and the existing AnyNPU modules, with no new
-dependencies, and serves one page with three tabs:
+dependencies, and serves one page with four tabs:
 
+- **Chat**: multi-turn conversation with a local model directory through the
+  AnyNPU Torch or Rust LLM engine. Each conversation keeps its own system
+  prompt, backend, max tokens, temperature and repeat penalty; the sidebar
+  manages conversations (new, rename, delete), outputs render safely with
+  inline and fenced code blocks, the last reply can be regenerated, and a chat
+  can be exported as Markdown. Conversations and settings stay in browser
+  `localStorage`. The server trims the oldest turns when a model's context
+  window would be exceeded, uses the tokenizer's chat template when available
+  (falling back to a role-labelled prompt), and reports trimmed turns and the
+  detected context limit in the response.
 - **Benchmarks**: reads `benchmarks/smollm-135m-t4-colab.json` and
   `benchmarks/smollm-135m-m1-cpu.json` and renders the measured single-stream
   comparison, a batched chart with a metric selector (throughput, GPU
@@ -62,16 +72,21 @@ intend to expose it on your network.
 | `GET /` and `/app.css`, `/tokens.css`, `/base.css`, `/app.js` | Console page and assets. |
 | `GET /api/overview` | System and backend snapshot (same data as the system tab). |
 | `GET /api/benchmarks` | Committed benchmark JSON files, or an empty-state note. |
+| `POST /api/chat` | JSON body `{model, messages, system, max_tokens, backend, repeat_penalty, temperature, top_p}`; generates the next assistant reply for a multi-turn chat. |
 | `POST /api/generate` | JSON body `{model, prompt, max_tokens, backend, repeat_penalty}`; generates with the local model directory. |
 | `POST /api/bench` | JSON body `{model, prompt, batch_sizes, max_tokens, runs, warmup, backend, repeat_penalty}`; runs a live benchmark on this machine with the Torch or Rust engine. |
 
 `POST /api/generate` validates the local model path, caps `max_tokens` at 256
 and `prompt` at 4000 characters, serialises generation through one lock, and
-caches up to three warm engines. `POST /api/bench` accepts up to four batch
-sizes between 1 and 2048, `max_tokens` 1–128, `runs` 1–5 and `warmup` 0–3; the
-Rust engine is single-stream so its live rows are reported as batch 1 with a
-note. Errors are returned as JSON with status 400 or 500 and shown inline in
-the active tab.
+caches up to three warm engines. `POST /api/chat` accepts up to 60 `user`/`assistant`
+messages (last message must be from the user), a system prompt up to 4000
+characters, `max_tokens` 1–256, `temperature` 0–2 and `top_p` 0.1–1; it uses
+the model tokenizer's chat template when present, trims older turns to fit
+`max_position_embeddings`, and returns the assistant reply plus timing and
+context-trim metadata. `POST /api/bench` accepts up to four batch sizes between
+1 and 2048, `max_tokens` 1–128, `runs` 1–5 and `warmup` 0–3; the Rust engine is
+single-stream so its live rows are reported as batch 1 with a note. Errors are
+returned as JSON with status 400 or 500 and shown inline in the active tab.
 
 The generated output and live benchmark numbers are real engine output; the
 console does not use mocks or invented metrics. Benchmark charts only render

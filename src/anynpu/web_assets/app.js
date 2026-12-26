@@ -1,11 +1,12 @@
 (function () {
   "use strict";
 
-  var VIEWS = ["benchmarks", "generate", "system"];
+  var VIEWS = ["benchmarks", "chat", "generate", "system"];
   var SVG_NS = "http://www.w3.org/2000/svg";
   var STORAGE = {
     history: "anynpu.console.history.v1",
     models: "anynpu.console.models.v1",
+    chats: "anynpu.console.chats.v1",
   };
   var HISTORY_LIMIT = 12;
   var MODEL_LIMIT = 8;
@@ -16,6 +17,11 @@
     recentModels: [],
     running: false,
     generated: null,
+    chat: {
+      conversations: [],
+      activeId: null,
+      sending: false,
+    },
   };
 
   function $(selector, root) {
@@ -1320,13 +1326,14 @@
   // Generate view: model combobox, composer, history
   // ---------------------------------------------------------------------------
 
-  function setupModelPicker() {
-    var input = $("#model");
-    var toggle = $("#model-toggle");
-    var listbox = $("#model-listbox");
+  function setupModelPicker(inputSelector, toggleSelector, listboxSelector, optionPrefix) {
+    var input = $(inputSelector);
+    var toggle = $(toggleSelector);
+    var listbox = $(listboxSelector);
     if (!input || !toggle || !listbox) {
       return;
     }
+    var combobox = input.closest ? input.closest(".combobox") : null;
     var activeIndex = -1;
     var currentOptions = [];
     var open = false;
@@ -1359,7 +1366,7 @@
       }
       currentOptions.forEach(function (value, index) {
         var option = el("li", "listbox-option");
-        option.id = "model-option-" + index;
+        option.id = optionPrefix + index;
         option.setAttribute("role", "option");
         option.setAttribute("aria-selected", "false");
         option.textContent = value;
@@ -1386,7 +1393,7 @@
           node.scrollIntoView({ block: "nearest" });
         }
       });
-      var active = document.getElementById("model-option-" + activeIndex);
+      var active = document.getElementById(optionPrefix + activeIndex);
       if (active) {
         input.setAttribute("aria-activedescendant", active.id);
       }
@@ -1460,8 +1467,7 @@
       }
     });
     document.addEventListener("mousedown", function (event) {
-      var wrap = $("#model-combobox");
-      if (open && wrap && !wrap.contains(event.target)) {
+      if (open && combobox && !combobox.contains(event.target)) {
         close();
       }
     });
@@ -1775,6 +1781,877 @@
   }
 
   // ---------------------------------------------------------------------------
+  // Chat view
+  // ---------------------------------------------------------------------------
+
+  var CHAT_LIMIT = 20;
+  var CHAT_MESSAGES_LIMIT = 120;
+  var CHAT_SUGGESTIONS = [
+    "Write a short greeting for a new project.",
+    "Explain what a local LLM runtime does in two sentences.",
+    "Show a small Python function that adds two numbers.",
+  ];
+
+  function makeId(prefix) {
+    return prefix + "-" + String(Date.now()) + "-" + Math.random().toString(36).slice(2, 8);
+  }
+
+  function defaultChatSettings() {
+    return {
+      model: state.overview && state.overview.default_model ? String(state.overview.default_model) : "",
+      backend: "auto",
+      systemPrompt: "",
+      maxTokens: 128,
+      temperature: 0.0,
+      repeatPenalty: 1.0,
+    };
+  }
+
+  function newConversation(seed) {
+    var base = defaultChatSettings();
+    var source = seed || {};
+    var now = Date.now();
+    var maxTokens = Number(source.maxTokens);
+    var temperature = Number(source.temperature);
+    var repeatPenalty = Number(source.repeatPenalty);
+    return {
+      id: makeId("chat"),
+      title: "new chat",
+      createdAt: now,
+      updatedAt: now,
+      model: typeof source.model === "string" ? source.model : base.model,
+      backend: ["auto", "torch", "rust"].indexOf(source.backend) !== -1 ? source.backend : "auto",
+      systemPrompt: typeof source.systemPrompt === "string" ? source.systemPrompt : "",
+      maxTokens: isFinite(maxTokens) && maxTokens >= 1 && maxTokens <= 256 ? Math.round(maxTokens) : 128,
+      temperature: isFinite(temperature) && temperature >= 0 && temperature <= 2 ? temperature : 0.0,
+      repeatPenalty: isFinite(repeatPenalty) && repeatPenalty >= 0.5 && repeatPenalty <= 3 ? repeatPenalty : 1.0,
+      messages: [],
+    };
+  }
+
+  function normalizeConversation(raw) {
+    if (!raw || typeof raw !== "object") {
+      return null;
+    }
+    var conversation = newConversation(raw);
+    if (typeof raw.id === "string" && raw.id) {
+      conversation.id = raw.id;
+    }
+    if (typeof raw.title === "string" && raw.title.trim()) {
+      conversation.title = raw.title.trim().slice(0, 80);
+    }
+    conversation.createdAt = isFinite(Number(raw.createdAt)) ? Number(raw.createdAt) : conversation.createdAt;
+    conversation.updatedAt = isFinite(Number(raw.updatedAt)) ? Number(raw.updatedAt) : conversation.createdAt;
+    var messages = Array.isArray(raw.messages) ? raw.messages : [];
+    conversation.messages = messages
+      .filter(function (message) {
+        return (
+          message &&
+          typeof message === "object" &&
+          (message.role === "user" || message.role === "assistant") &&
+          typeof message.content === "string" &&
+          message.content.trim()
+        );
+      })
+      .slice(-CHAT_MESSAGES_LIMIT)
+      .map(function (message) {
+        return {
+          id: typeof message.id === "string" ? message.id : makeId("msg"),
+          role: message.role,
+          content: message.content,
+          ts: isFinite(Number(message.ts)) ? Number(message.ts) : Date.now(),
+          meta: message.meta && typeof message.meta === "object" ? message.meta : null,
+        };
+      });
+    return conversation;
+  }
+
+  function loadChats() {
+    var raw = readStorage(STORAGE.chats, []);
+    var list = Array.isArray(raw) ? raw.map(normalizeConversation).filter(Boolean) : [];
+    state.chat.conversations = list.slice(0, CHAT_LIMIT);
+    if (!state.chat.conversations.length) {
+      state.chat.conversations = [newConversation()];
+    }
+    var found = state.chat.conversations.some(function (item) {
+      return item.id === state.chat.activeId;
+    });
+    if (!found) {
+      state.chat.activeId = state.chat.conversations[0].id;
+    }
+  }
+
+  function saveChats() {
+    state.chat.conversations = state.chat.conversations.slice(0, CHAT_LIMIT);
+    if (writeStorage(STORAGE.chats, state.chat.conversations)) {
+      return;
+    }
+    while (state.chat.conversations.length > 1) {
+      state.chat.conversations.pop();
+      if (writeStorage(STORAGE.chats, state.chat.conversations)) {
+        return;
+      }
+    }
+  }
+
+  function activeChat() {
+    for (var i = 0; i < state.chat.conversations.length; i += 1) {
+      if (state.chat.conversations[i].id === state.chat.activeId) {
+        return state.chat.conversations[i];
+      }
+    }
+    if (!state.chat.conversations.length) {
+      state.chat.conversations.push(newConversation());
+    }
+    state.chat.activeId = state.chat.conversations[0].id;
+    return state.chat.conversations[0];
+  }
+
+  function settingsFromConversation(conversation) {
+    if (!conversation) {
+      return {};
+    }
+    return {
+      model: conversation.model,
+      backend: conversation.backend,
+      systemPrompt: conversation.systemPrompt,
+      maxTokens: conversation.maxTokens,
+      temperature: conversation.temperature,
+      repeatPenalty: conversation.repeatPenalty,
+    };
+  }
+
+  function chatTitleFromText(text) {
+    var compact = String(text || "").replace(/\s+/g, " ").trim();
+    if (!compact) {
+      return "new chat";
+    }
+    return compact.length > 48 ? compact.slice(0, 47) + "…" : compact;
+  }
+
+  function showChatError(message) {
+    var box = $("#chat-error");
+    if (!box) {
+      return;
+    }
+    box.textContent = message;
+    box.removeAttribute("hidden");
+  }
+
+  function hideChatError() {
+    var box = $("#chat-error");
+    if (!box) {
+      return;
+    }
+    box.textContent = "";
+    box.setAttribute("hidden", "");
+  }
+
+  function scrollChatToBottom() {
+    var thread = $("#chat-thread");
+    if (!thread) {
+      return;
+    }
+    thread.scrollTop = thread.scrollHeight;
+    if (window.requestAnimationFrame) {
+      window.requestAnimationFrame(function () {
+        thread.scrollTop = thread.scrollHeight;
+      });
+    }
+  }
+
+  function updateChatComposer() {
+    var promptInput = $("#chat-prompt");
+    var button = $("#chat-send");
+    var counter = $("#chat-count");
+    if (!promptInput || !button) {
+      return;
+    }
+    var value = promptInput.value;
+    if (counter) {
+      counter.textContent = value.length + " / 8000";
+    }
+    promptInput.style.height = "auto";
+    promptInput.style.height = Math.min(200, Math.max(52, promptInput.scrollHeight)) + "px";
+    button.disabled = state.chat.sending || !value.trim();
+  }
+
+  function buildChatCodeBlock(codeText, language) {
+    var block = el("div", "chat-code");
+    var head = el("div", "chat-code-head");
+    head.appendChild(el("span", "readout", language || "code"));
+    var copyButton = el("button", "btn btn--secondary btn--small", "copy");
+    copyButton.type = "button";
+    copyButton.addEventListener("click", function () {
+      copyWithFeedback(copyButton, codeText);
+    });
+    head.appendChild(copyButton);
+    block.appendChild(head);
+    var pre = el("pre");
+    pre.appendChild(el("code", null, codeText));
+    block.appendChild(pre);
+    return block;
+  }
+
+  function appendInline(parent, text) {
+    var pattern = /(\*\*[^*\n]+\*\*|`[^`\n]+`)/g;
+    var lastIndex = 0;
+    var match;
+    while ((match = pattern.exec(text)) !== null) {
+      if (match.index > lastIndex) {
+        parent.appendChild(document.createTextNode(text.slice(lastIndex, match.index)));
+      }
+      var piece = match[0];
+      if (piece.charAt(0) === "`") {
+        parent.appendChild(el("code", null, piece.slice(1, -1)));
+      } else {
+        parent.appendChild(el("strong", null, piece.slice(2, -2)));
+      }
+      lastIndex = match.index + piece.length;
+    }
+    if (lastIndex < text.length) {
+      parent.appendChild(document.createTextNode(text.slice(lastIndex)));
+    }
+  }
+
+  function renderMessageContent(container, text) {
+    var source = String(text === undefined || text === null ? "" : text).replace(/\r\n?/g, "\n");
+    var lines = source.split("\n");
+    var index = 0;
+    var rendered = false;
+    while (index < lines.length) {
+      var line = lines[index];
+      if (/^```/.test(line)) {
+        var language = line.slice(3).trim();
+        var codeLines = [];
+        index += 1;
+        while (index < lines.length && !/^```/.test(lines[index])) {
+          codeLines.push(lines[index]);
+          index += 1;
+        }
+        if (index < lines.length) {
+          index += 1;
+        }
+        container.appendChild(buildChatCodeBlock(codeLines.join("\n"), language));
+        rendered = true;
+        continue;
+      }
+      if (!line.trim()) {
+        index += 1;
+        continue;
+      }
+      var paragraphLines = [];
+      while (index < lines.length && lines[index].trim() && !/^```/.test(lines[index])) {
+        paragraphLines.push(lines[index]);
+        index += 1;
+      }
+      var paragraph = el("p");
+      appendInline(paragraph, paragraphLines.join("\n"));
+      container.appendChild(paragraph);
+      rendered = true;
+    }
+    if (!rendered) {
+      container.appendChild(el("p", null, source || "(empty response)"));
+    }
+  }
+
+  function renderChatList() {
+    var list = $("#chat-list");
+    if (!list) {
+      return;
+    }
+    clear(list);
+    state.chat.conversations.forEach(function (conversation) {
+      var active = conversation.id === state.chat.activeId;
+      var item = el("article", "chat-item" + (active ? " chat-item--active" : ""));
+      var openButton = el("button", "chat-open");
+      openButton.type = "button";
+      var count = conversation.messages.length;
+      openButton.appendChild(el("span", "chat-open-title", conversation.title || "new chat"));
+      openButton.appendChild(el(
+        "span",
+        "readout",
+        (count === 0 ? "empty" : count + (count === 1 ? " message" : " messages")) + " · " + timeLabel(conversation.updatedAt)
+      ));
+      if (active) {
+        openButton.setAttribute("aria-current", "true");
+      }
+      openButton.addEventListener("click", function () {
+        if (state.chat.activeId === conversation.id) {
+          return;
+        }
+        state.chat.activeId = conversation.id;
+        saveChats();
+        renderChatList();
+        renderChatSettings();
+        renderChatThread();
+        hideChatError();
+        var status = $("#chat-status");
+        if (status) {
+          status.textContent = "";
+        }
+      });
+      item.appendChild(openButton);
+      var actions = el("div", "chat-item-actions");
+      var rename = el("button", "btn btn--quiet btn--tiny", "rename");
+      rename.type = "button";
+      rename.setAttribute("aria-label", "rename conversation: " + (conversation.title || "new chat"));
+      rename.addEventListener("click", function () {
+        var next = window.prompt("Rename conversation", conversation.title || "new chat");
+        if (next === null) {
+          return;
+        }
+        var title = String(next).trim();
+        if (!title) {
+          return;
+        }
+        conversation.title = title.slice(0, 80);
+        conversation.updatedAt = Date.now();
+        saveChats();
+        renderChatList();
+        if (activeChat().id === conversation.id) {
+          renderChatThread();
+        }
+      });
+      var remove = el("button", "btn btn--quiet btn--tiny", "delete");
+      remove.type = "button";
+      remove.setAttribute("aria-label", "delete conversation: " + (conversation.title || "new chat"));
+      remove.addEventListener("click", function () {
+        state.chat.conversations = state.chat.conversations.filter(function (entry) {
+          return entry.id !== conversation.id;
+        });
+        if (!state.chat.conversations.length) {
+          state.chat.conversations = [newConversation(settingsFromConversation(conversation))];
+        }
+        if (state.chat.activeId === conversation.id) {
+          state.chat.activeId = state.chat.conversations[0].id;
+          renderChatSettings();
+          renderChatThread();
+        }
+        saveChats();
+        renderChatList();
+        hideChatError();
+      });
+      actions.appendChild(rename);
+      actions.appendChild(remove);
+      item.appendChild(actions);
+      list.appendChild(item);
+    });
+  }
+
+  function renderChatSettings() {
+    var conversation = activeChat();
+    var modelInput = $("#chat-model");
+    if (modelInput) {
+      modelInput.value = conversation.model || "";
+    }
+    var systemInput = $("#chat-system");
+    if (systemInput) {
+      systemInput.value = conversation.systemPrompt || "";
+    }
+    var backendInput = $("#chat-backend");
+    if (backendInput) {
+      backendInput.value = conversation.backend;
+    }
+    var maxInput = $("#chat-max-tokens");
+    if (maxInput) {
+      maxInput.value = String(conversation.maxTokens);
+    }
+    var tempInput = $("#chat-temperature");
+    if (tempInput) {
+      tempInput.value = String(conversation.temperature);
+    }
+    var penaltyInput = $("#chat-repeat-penalty");
+    if (penaltyInput) {
+      penaltyInput.value = String(conversation.repeatPenalty);
+    }
+  }
+
+  function bindChatSettings() {
+    function update(field, coerce) {
+      return function (event) {
+        var conversation = activeChat();
+        var value = event && event.target ? event.target.value : "";
+        conversation[field] = coerce ? coerce(value) : value;
+        conversation.updatedAt = Date.now();
+        saveChats();
+      };
+    }
+    var modelInput = $("#chat-model");
+    if (modelInput) {
+      modelInput.addEventListener("input", update("model", function (value) { return value; }));
+    }
+    var systemInput = $("#chat-system");
+    if (systemInput) {
+      systemInput.addEventListener("input", update("systemPrompt", function (value) { return value; }));
+    }
+    var backendInput = $("#chat-backend");
+    if (backendInput) {
+      backendInput.addEventListener("change", update("backend", function (value) {
+        return ["auto", "torch", "rust"].indexOf(value) !== -1 ? value : "auto";
+      }));
+    }
+    var maxInput = $("#chat-max-tokens");
+    if (maxInput) {
+      maxInput.addEventListener("change", update("maxTokens", function (value) {
+        var number = parseInt(value, 10);
+        return isFinite(number) && number >= 1 && number <= 256 ? number : 128;
+      }));
+    }
+    var tempInput = $("#chat-temperature");
+    if (tempInput) {
+      tempInput.addEventListener("change", update("temperature", function (value) {
+        var number = parseFloat(value);
+        return isFinite(number) && number >= 0 && number <= 2 ? number : 0;
+      }));
+    }
+    var penaltyInput = $("#chat-repeat-penalty");
+    if (penaltyInput) {
+      penaltyInput.addEventListener("change", update("repeatPenalty", function (value) {
+        var number = parseFloat(value);
+        return isFinite(number) && number >= 0.5 && number <= 3 ? number : 1.0;
+      }));
+    }
+  }
+
+  function syncChatSettingsFromForm(conversation, statusElement) {
+    var modelInput = $("#chat-model");
+    var systemInput = $("#chat-system");
+    var backendInput = $("#chat-backend");
+    var maxInput = $("#chat-max-tokens");
+    var tempInput = $("#chat-temperature");
+    var penaltyInput = $("#chat-repeat-penalty");
+    var model = modelInput ? modelInput.value.trim() : conversation.model;
+    if (!model) {
+      statusElement.textContent = "enter a model directory";
+      if (modelInput) {
+        modelInput.focus();
+      }
+      return false;
+    }
+    var systemPrompt = systemInput ? systemInput.value : conversation.systemPrompt;
+    if (systemPrompt.length > 4000) {
+      statusElement.textContent = "system prompt must be at most 4000 characters";
+      if (systemInput) {
+        systemInput.focus();
+      }
+      return false;
+    }
+    var backend = backendInput ? backendInput.value : conversation.backend;
+    var maxTokens = maxInput ? parseInt(maxInput.value, 10) : conversation.maxTokens;
+    if (!isFinite(maxTokens) || maxTokens < 1 || maxTokens > 256) {
+      statusElement.textContent = "max tokens must be 1 to 256";
+      if (maxInput) {
+        maxInput.focus();
+      }
+      return false;
+    }
+    var temperature = tempInput ? parseFloat(tempInput.value) : conversation.temperature;
+    if (!isFinite(temperature) || temperature < 0 || temperature > 2) {
+      statusElement.textContent = "temperature must be 0 to 2";
+      if (tempInput) {
+        tempInput.focus();
+      }
+      return false;
+    }
+    var repeatPenalty = penaltyInput ? parseFloat(penaltyInput.value) : conversation.repeatPenalty;
+    if (!isFinite(repeatPenalty) || repeatPenalty < 0.5 || repeatPenalty > 3) {
+      statusElement.textContent = "repeat penalty must be 0.5 to 3.0";
+      if (penaltyInput) {
+        penaltyInput.focus();
+      }
+      return false;
+    }
+    conversation.model = model;
+    conversation.systemPrompt = systemPrompt;
+    conversation.backend = backend;
+    conversation.maxTokens = maxTokens;
+    conversation.temperature = temperature;
+    conversation.repeatPenalty = repeatPenalty;
+    return true;
+  }
+
+  function renderChatThread() {
+    var thread = $("#chat-thread");
+    if (!thread) {
+      return;
+    }
+    var conversation = activeChat();
+    clear(thread);
+    var titleNode = $("#chat-active-title");
+    if (titleNode) {
+      titleNode.textContent = conversation.title || "new chat";
+    }
+    var metaNode = $("#chat-active-meta");
+    if (metaNode) {
+      var count = conversation.messages.length;
+      metaNode.textContent =
+        (conversation.model ? conversation.model : "no model selected") +
+        " · " +
+        (count === 0 ? "no messages yet" : count + (count === 1 ? " message" : " messages"));
+    }
+    var exportButton = $("#chat-export");
+    if (exportButton) {
+      exportButton.disabled = !conversation.messages.length;
+    }
+    var clearButton = $("#chat-clear");
+    if (clearButton) {
+      clearButton.disabled = !conversation.messages.length;
+    }
+    if (!conversation.messages.length) {
+      var empty = el("div", "chat-empty");
+      empty.appendChild(el("h2", null, "start a conversation"));
+      empty.appendChild(el(
+        "p",
+        "state",
+        "Pick a local model directory in chat settings, write a message, and send it. Conversations and settings are stored only in this browser."
+      ));
+      var suggestions = el("div", "chat-suggestions");
+      CHAT_SUGGESTIONS.forEach(function (suggestion) {
+        var button = el("button", "btn btn--secondary btn--small", suggestion);
+        button.type = "button";
+        button.addEventListener("click", function () {
+          var promptInput = $("#chat-prompt");
+          if (!promptInput) {
+            return;
+          }
+          promptInput.value = suggestion;
+          updateChatComposer();
+          promptInput.focus();
+        });
+        suggestions.appendChild(button);
+      });
+      empty.appendChild(suggestions);
+      thread.appendChild(empty);
+      return;
+    }
+    conversation.messages.forEach(function (message, index) {
+      var article = el("article", "chat-message chat-message--" + message.role);
+      var head = el("div", "chat-message-head");
+      head.appendChild(el("span", "chat-role", message.role === "user" ? "you" : "model"));
+      head.appendChild(el("span", "readout", timeLabel(message.ts)));
+      article.appendChild(head);
+      var bubble = el("div", "chat-bubble");
+      renderMessageContent(bubble, message.content);
+      article.appendChild(bubble);
+      if (message.role === "assistant" && message.meta) {
+        var meta = message.meta;
+        var speed = tokensPerSecond(meta);
+        var metaRow = chipRow([
+          meta.backend ? "backend " + meta.backend : null,
+          meta.generated_tokens !== undefined && meta.generated_tokens !== null ? meta.generated_tokens + " tokens" : null,
+          meta.decode_ms !== undefined && meta.decode_ms !== null ? "decode " + fmt(meta.decode_ms, 1) + " ms" : null,
+          speed !== null ? fmt(speed, 2) + " tok/s" : null,
+          meta.decode_mode ? String(meta.decode_mode) : null,
+          meta.quantization ? String(meta.quantization) : null,
+          meta.truncated_messages ? "trimmed " + meta.truncated_messages + " old message(s)" : null,
+        ]);
+        if (metaRow.childNodes.length) {
+          article.appendChild(metaRow);
+        }
+      }
+      var actions = el("div", "chat-message-actions");
+      var copyButton = el("button", "btn btn--quiet btn--tiny", "copy");
+      copyButton.type = "button";
+      copyButton.addEventListener("click", function () {
+        copyWithFeedback(copyButton, message.content);
+      });
+      actions.appendChild(copyButton);
+      if (message.role === "assistant" && index === conversation.messages.length - 1) {
+        var regenButton = el("button", "btn btn--quiet btn--tiny", "regenerate");
+        regenButton.type = "button";
+        regenButton.addEventListener("click", function () {
+          if (state.chat.sending) {
+            return;
+          }
+          conversation.messages.pop();
+          conversation.updatedAt = Date.now();
+          saveChats();
+          renderChatThread();
+          renderChatList();
+          requestAssistantReply(conversation);
+        });
+        actions.appendChild(regenButton);
+      }
+      article.appendChild(actions);
+      thread.appendChild(article);
+    });
+    scrollChatToBottom();
+  }
+
+  async function requestAssistantReply(conversation) {
+    var thread = $("#chat-thread");
+    var status = $("#chat-status");
+    if (!thread || !status) {
+      return;
+    }
+    state.chat.sending = true;
+    updateChatComposer();
+    hideChatError();
+    if (state.chat.activeId === conversation.id) {
+      var thinking = el("div", "chat-message chat-message--assistant chat-thinking");
+      thinking.appendChild(el("span", "chat-role", "model"));
+      var dots = el("span", "chat-thinking-dots");
+      dots.appendChild(el("span", "thinking-dot"));
+      dots.appendChild(el("span", "thinking-dot"));
+      dots.appendChild(el("span", "thinking-dot"));
+      thinking.appendChild(dots);
+      thread.appendChild(thinking);
+      scrollChatToBottom();
+    }
+    var startedAt = performance.now();
+    function tick() {
+      if (state.chat.activeId !== conversation.id) {
+        return;
+      }
+      var elapsed = (performance.now() - startedAt) / 1000;
+      status.textContent = "generating… " + elapsed.toFixed(1) + "s";
+    }
+    tick();
+    var timer = window.setInterval(tick, 150);
+    try {
+      var payload = await fetchJson("/api/chat", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          model: conversation.model,
+          system: conversation.systemPrompt || undefined,
+          messages: conversation.messages.map(function (message) {
+            return { role: message.role, content: message.content };
+          }),
+          max_tokens: conversation.maxTokens,
+          backend: conversation.backend,
+          repeat_penalty: conversation.repeatPenalty,
+          temperature: conversation.temperature,
+        }),
+      });
+      var elapsedSeconds = (performance.now() - startedAt) / 1000;
+      var content = payload.reply && typeof payload.reply.content === "string" ? payload.reply.content : payload.text;
+      if (!content) {
+        content = "(empty response)";
+      }
+      var chatInfo = payload.chat || {};
+      conversation.messages.push({
+        id: makeId("msg"),
+        role: "assistant",
+        content: content,
+        ts: Date.now(),
+        meta: {
+          backend: payload.backend,
+          generated_tokens: payload.generated_tokens,
+          decode_ms: payload.decode_ms,
+          prefill_ms: payload.prefill_ms,
+          decode_mode: payload.decode_mode,
+          quantization: payload.quantization,
+          finish_reason: payload.finish_reason,
+          truncated_messages: chatInfo.truncated_messages || 0,
+        },
+      });
+      conversation.updatedAt = Date.now();
+      saveChats();
+      if (state.chat.activeId === conversation.id) {
+        renderChatThread();
+        renderChatList();
+        var speed = tokensPerSecond(payload);
+        status.textContent =
+          "replied in " +
+          elapsedSeconds.toFixed(2) +
+          "s" +
+          (speed !== null ? " · " + fmt(speed, 2) + " tok/s" : "");
+      } else {
+        renderChatList();
+      }
+    } catch (error) {
+      if (state.chat.activeId === conversation.id) {
+        renderChatThread();
+        showChatError(error.message || "Chat request failed.");
+        status.textContent = "chat failed";
+      }
+    } finally {
+      window.clearInterval(timer);
+      state.chat.sending = false;
+      updateChatComposer();
+      if (state.chat.activeId === conversation.id) {
+        scrollChatToBottom();
+      }
+    }
+  }
+
+  function setupChat() {
+    loadChats();
+    renderChatList();
+    renderChatSettings();
+    renderChatThread();
+    bindChatSettings();
+    var form = $("#chat-form");
+    var promptInput = $("#chat-prompt");
+    var status = $("#chat-status");
+    if (promptInput) {
+      promptInput.addEventListener("input", updateChatComposer);
+      promptInput.addEventListener("keydown", function (event) {
+        if (event.key === "Enter" && !event.shiftKey && !event.isComposing) {
+          event.preventDefault();
+          var button = $("#chat-send");
+          if (button && !button.disabled) {
+            button.click();
+          }
+        }
+      });
+    }
+    updateChatComposer();
+
+    var newButton = $("#chat-new");
+    if (newButton) {
+      newButton.addEventListener("click", function () {
+        var current = activeChat();
+        if (current && current.messages.length === 0) {
+          if (promptInput) {
+            promptInput.focus();
+          }
+          return;
+        }
+        var created = newConversation(settingsFromConversation(current));
+        state.chat.conversations.unshift(created);
+        if (state.chat.conversations.length > CHAT_LIMIT) {
+          state.chat.conversations.length = CHAT_LIMIT;
+        }
+        state.chat.activeId = created.id;
+        saveChats();
+        renderChatList();
+        renderChatSettings();
+        renderChatThread();
+        hideChatError();
+        if (status) {
+          status.textContent = "";
+        }
+        if (promptInput) {
+          promptInput.value = "";
+          updateChatComposer();
+          promptInput.focus();
+        }
+      });
+    }
+
+    var clearButton = $("#chat-clear");
+    if (clearButton) {
+      clearButton.addEventListener("click", function () {
+        var conversation = activeChat();
+        conversation.messages = [];
+        conversation.title = "new chat";
+        conversation.updatedAt = Date.now();
+        saveChats();
+        renderChatList();
+        renderChatThread();
+        hideChatError();
+        if (status) {
+          status.textContent = "";
+        }
+      });
+    }
+
+    var exportButton = $("#chat-export");
+    if (exportButton) {
+      exportButton.addEventListener("click", function () {
+        var conversation = activeChat();
+        if (!conversation.messages.length) {
+          return;
+        }
+        var lines = [
+          "# " + (conversation.title || "AnyNPU chat"),
+          "",
+          "- model: " + (conversation.model || "not selected"),
+          "- backend: " + conversation.backend,
+          "- exported: " + new Date().toISOString(),
+        ];
+        if (conversation.systemPrompt) {
+          lines.push("- system prompt: " + conversation.systemPrompt.replace(/\s+/g, " ").trim());
+        }
+        lines.push("");
+        conversation.messages.forEach(function (message) {
+          lines.push("## " + (message.role === "user" ? "user" : "assistant"));
+          lines.push("");
+          lines.push(message.content);
+          if (message.role === "assistant" && message.meta) {
+            var bits = [];
+            if (message.meta.backend) {
+              bits.push("backend " + message.meta.backend);
+            }
+            if (message.meta.generated_tokens !== undefined && message.meta.generated_tokens !== null) {
+              bits.push(message.meta.generated_tokens + " tokens");
+            }
+            if (message.meta.decode_ms !== undefined && message.meta.decode_ms !== null) {
+              bits.push("decode " + fmt(message.meta.decode_ms, 1) + " ms");
+            }
+            var speed = tokensPerSecond(message.meta);
+            if (speed !== null) {
+              bits.push(fmt(speed, 2) + " tok/s");
+            }
+            if (bits.length) {
+              lines.push("", "_" + bits.join(" · ") + "_");
+            }
+          }
+          lines.push("");
+        });
+        downloadText("anynpu-chat-" + Date.now() + ".md", lines.join("\n"), "text/markdown;charset=utf-8");
+      });
+    }
+
+    if (form) {
+      form.addEventListener("submit", async function (event) {
+        event.preventDefault();
+        if (state.chat.sending || !status) {
+          return;
+        }
+        var conversation = activeChat();
+        if (!syncChatSettingsFromForm(conversation, status)) {
+          return;
+        }
+        var prompt = promptInput ? promptInput.value.trim() : "";
+        if (!prompt) {
+          status.textContent = "enter a message";
+          if (promptInput) {
+            promptInput.focus();
+          }
+          return;
+        }
+        if (prompt.length > 8000) {
+          status.textContent = "message must be at most 8000 characters";
+          if (promptInput) {
+            promptInput.focus();
+          }
+          return;
+        }
+        rememberModel(conversation.model);
+        if (conversation.messages.length === 0 || conversation.title === "new chat") {
+          conversation.title = chatTitleFromText(prompt);
+        }
+        conversation.messages.push({
+          id: makeId("msg"),
+          role: "user",
+          content: prompt,
+          ts: Date.now(),
+          meta: null,
+        });
+        if (conversation.messages.length > CHAT_MESSAGES_LIMIT) {
+          conversation.messages = conversation.messages.slice(-CHAT_MESSAGES_LIMIT);
+        }
+        conversation.updatedAt = Date.now();
+        if (promptInput) {
+          promptInput.value = "";
+          updateChatComposer();
+        }
+        saveChats();
+        renderChatList();
+        renderChatThread();
+        await requestAssistantReply(conversation);
+        if (promptInput) {
+          promptInput.focus();
+        }
+      });
+    }
+  }
+
+  // ---------------------------------------------------------------------------
   // System view
   // ---------------------------------------------------------------------------
 
@@ -1906,6 +2783,7 @@
     [
       ["GET", "/api/overview", "system and backend snapshot"],
       ["GET", "/api/benchmarks", "committed benchmark JSON files, or an empty-state note"],
+      ["POST", "/api/chat", "multi-turn chat with a local model directory"],
       ["POST", "/api/generate", "generate from a local model directory"],
       ["POST", "/api/bench", "run a live benchmark on this machine"],
     ].forEach(function (row) {
@@ -1987,6 +2865,14 @@
       if (promptInput && !promptInput.value) {
         updatePromptComposer();
       }
+      var chatConversation = activeChat();
+      if (chatConversation && !chatConversation.model && data.default_model) {
+        chatConversation.model = String(data.default_model);
+        chatConversation.updatedAt = Date.now();
+        saveChats();
+        renderChatSettings();
+        renderChatThread();
+      }
       refreshModelOptions();
     } catch (error) {
       setServerBadge(false, "offline");
@@ -2022,6 +2908,9 @@
       });
       if (view === "system" && !$("#system-body .facts")) {
         loadSystem();
+      }
+      if (view === "chat") {
+        scrollChatToBottom();
       }
       if (focusPanel) {
         var panel = document.getElementById("panel-" + view);
@@ -2076,9 +2965,11 @@
     loadRecentModels();
     loadHistory();
     setupRouting();
-    setupModelPicker();
+    setupModelPicker("#model", "#model-toggle", "#model-listbox", "model-option-");
+    setupModelPicker("#chat-model", "#chat-model-toggle", "#chat-model-listbox", "chat-model-option-");
     setupGenerate();
     setupHistory();
+    setupChat();
     primeOverview();
     loadBenchmarks();
   }

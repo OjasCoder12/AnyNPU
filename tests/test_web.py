@@ -64,6 +64,7 @@ def test_web_console_serves_assets_and_benchmarks():
         assert content_type.startswith("text/html")
         assert "anynpu console" in html
         assert 'id="generate-form"' in html
+        assert 'id="chat-form"' in html
 
         content_type, css = _get(f"{base}/app.css")
         assert content_type.startswith("text/css")
@@ -72,6 +73,7 @@ def test_web_console_serves_assets_and_benchmarks():
         content_type, js = _get(f"{base}/app.js")
         assert "javascript" in content_type
         assert "api/generate" in js
+        assert "api/chat" in js
 
         _, overview_text = _get(f"{base}/api/overview")
         overview = json.loads(overview_text)
@@ -226,3 +228,96 @@ def test_find_benchmarks_dir_uses_packaged_web_benchmarks(tmp_path, monkeypatch)
     monkeypatch.setattr(web_module, "__file__", str(package_dir / "web.py"))
     monkeypatch.chdir(tmp_path)
     assert web_module.find_benchmarks_dir() == packaged.resolve()
+
+
+def test_web_console_chat_with_tiny_torch_model(tmp_path):
+    model_dir = _write_tiny_model(tmp_path)
+    server, thread, base = _start_server(benchmarks_dir=str(tmp_path))
+    try:
+        request = urllib.request.Request(
+            f"{base}/api/chat",
+            data=json.dumps(
+                {
+                    "model": str(model_dir),
+                    "system": "Be brief",
+                    "messages": [{"role": "user", "content": "Hello"}],
+                    "max_tokens": 2,
+                    "backend": "torch",
+                    "temperature": 0.0,
+                }
+            ).encode("utf-8"),
+            headers={"Content-Type": "application/json"},
+            method="POST",
+        )
+        with urllib.request.urlopen(request) as response:
+            payload = json.loads(response.read().decode("utf-8"))
+        assert payload["reply"]["role"] == "assistant"
+        assert isinstance(payload["reply"]["content"], str)
+        assert payload["generated_tokens"] == 2
+        assert payload["backend"] == "torch"
+        assert payload["chat"]["system"] == "Be brief"
+        assert payload["chat"]["context_limit"] == 64
+        assert payload["chat"]["truncated_messages"] == 0
+
+        bad_last = urllib.request.Request(
+            f"{base}/api/chat",
+            data=json.dumps(
+                {
+                    "model": str(model_dir),
+                    "messages": [{"role": "assistant", "content": "Hi"}],
+                }
+            ).encode("utf-8"),
+            headers={"Content-Type": "application/json"},
+            method="POST",
+        )
+        with pytest.raises(urllib.error.HTTPError) as exc:
+            urllib.request.urlopen(bad_last)
+        assert exc.value.code == 400
+        assert "last message must be from the user" in json.loads(
+            exc.value.read().decode("utf-8")
+        )["error"]
+
+        bad_role = urllib.request.Request(
+            f"{base}/api/chat",
+            data=json.dumps(
+                {
+                    "model": str(model_dir),
+                    "messages": [{"role": "system", "content": "Hi"}],
+                }
+            ).encode("utf-8"),
+            headers={"Content-Type": "application/json"},
+            method="POST",
+        )
+        with pytest.raises(urllib.error.HTTPError) as exc:
+            urllib.request.urlopen(bad_role)
+        assert exc.value.code == 400
+    finally:
+        server.shutdown()
+        server.server_close()
+        server.console.close()
+        thread.join(timeout=2)
+
+
+def test_web_console_chat_truncates_old_turns(tmp_path):
+    from anynpu.web import WebConsole
+
+    model_dir = _write_tiny_model(tmp_path)
+    console = WebConsole(model=str(model_dir), benchmarks_dir=str(tmp_path))
+    try:
+        class FakeTokenizer:
+            def encode(self, text, add_special_tokens=False):
+                return [ord(char) % 256 for char in text]
+
+        messages = [
+            {"role": "user", "content": "Hello"},
+            {"role": "assistant", "content": "world"},
+            {"role": "user", "content": "Hello again"},
+        ]
+        _rendered, tokens, truncated, limit = console._prepare_chat_input(
+            FakeTokenizer(), model_dir, "Be brief", messages, 2
+        )
+        assert limit == 64
+        assert truncated >= 1
+        assert len(tokens) <= 46
+    finally:
+        console.close()

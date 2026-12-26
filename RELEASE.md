@@ -69,9 +69,12 @@ The public release run additionally checks:
    ```bash
    gh release upload v1.0.0 \
      AnyNPU-Console-1.0.0-macOS-arm64.dmg \
+     AnyNPU-Console-1.0.0-macOS-x86_64.dmg \
      AnyNPU-Console-1.0.0-windows-x86_64.exe \
+     AnyNPU-Console-1.0.0-windows-arm64.exe \
      AnyNPU-Console-1.0.0-linux-x86_64.tar.gz \
-     SHA256SUMS-macOS-arm64.txt SHA256SUMS-windows-x86_64.txt SHA256SUMS-linux-x86_64.txt \
+     AnyNPU-Console-1.0.0-linux-arm64.tar.gz \
+     SHA256SUMS-desktop.txt \
      --clobber
    ```
 

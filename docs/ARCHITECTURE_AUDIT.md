@@ -300,14 +300,13 @@ Environment: Apple M1, 8 GB RAM, macOS arm64, Python 3.13.1, onnxruntime
 |---|---|---|
 | Rust workspace | `cd rust && cargo test --workspace` | **81 passed, 0 failed** |
 | Rust release build | `cd rust && cargo build --release --workspace` | success (`anynpu-rs`, `libanynpu_python.dylib`) |
-| Python base suite | `PYTHONPATH=src python3 -m pytest -q` | **368 passed, 24 skipped** (skips require optional `onnx` for prepare/low-RAM/TorchScript-onnx tests) |
-| Python with optional tools installed | `PYTHONPATH=/tmp/anynpu-tools:src python3 -m pytest -q` | **392 passed** |
+| Python base suite | `PYTHONPATH=src python3 -m pytest -q` | **370 passed, 24 skipped** (skips require optional `onnx` for prepare/low-RAM/TorchScript-onnx tests) |
+| Python with optional tools installed | `PYTHONPATH=/tmp/anynpu-tools:src python3 -m pytest -q` | **394 passed** |
 | New audit/feature tests | 6 new test files | **41 passed** |
 | Lint | `ruff check src tests --select F,E9` | **All checks passed** |
-| Web console + desktop launcher tests | `PYTHONPATH=src python3 -m pytest -q tests/test_web.py tests/test_desktop.py` | **6 passed** |
+| Web console + desktop launcher tests | `PYTHONPATH=src python3 -m pytest -q tests/test_web.py tests/test_desktop.py` | **8 passed** |
 | Web console static gates | `node --check src/anynpu/web_assets/app.js`; Hallmark `sloplint --scope app` | **JS_OK, 0 FAIL / 0 WARN** |
-| macOS desktop artifact | `python scripts/build_desktop.py` (PyInstaller + hdiutil) | **`dist/AnyNPU-Console-1.0.0-macOS-arm64.dmg` built and verified; frozen app served `/api/overview` and bundled benchmarks** |
-| Windows/Linux desktop artifacts | `.github/workflows/desktop.yml` matrix | built in CI on `windows-latest` / `ubuntu-latest` via PyInstaller (no local cross-compile) |
+| Desktop artifacts | `python scripts/build_desktop.py` locally; `.github/workflows/desktop.yml` matrix in CI | macOS arm64 DMG built and verified locally (`dist/AnyNPU-Console-1.0.0-macOS-arm64.dmg`; frozen app served `/api/overview` and bundled benchmarks); macOS x86_64, Windows x64/ARM64 and Linux x86_64/ARM64 built in CI via PyInstaller (`macos-15-intel`, `windows-latest`, `windows-11-arm`, `ubuntu-latest`, `ubuntu-24.04-arm`) |
 | Smoke test | `PYTHONPATH=src python3 scripts/smoke_test.py` | **20 passed, 0 failed, 1 skipped** (`onnx` not installed) |
 | Real CPU ORT profiling | `pytest tests/test_profiling.py` + `anynpu profile` on `tiny_mlp.onnx --provider cpu` | trace parsed, per-op attribution verified |
 | Real Core ML EP profiling | `anynpu profile src/anynpu/assets/tiny_mlp.onnx --provider coreml --runs 2 --warmup 1 --json` | real trace, 1 node / 3 executions attributed to `CoreMLExecutionProvider`, state `NPU_FULL`, backend_init_ms 303.86, model_run_ms 2.73; caveat: ORT trace does not prove ANE vs GPU placement |
@@ -440,7 +439,8 @@ this VM; both runtimes were CPU-only.
     the native library yet, so source checkouts must build it with Cargo.
 11. **Version at audit time was 0.5.0.** The code and docs are committed and
     pushed to the public repositories; the first production release is 1.0.0
-    (desktop `.dmg`, `.exe` and Linux tarball plus wheel/sdist on GitHub).
+    with the web chat console and six desktop apps (macOS arm64/x86_64,
+    Windows x64/ARM64, Linux x86_64/ARM64) plus wheel/sdist on GitHub.
 12. **SmolLM comparison caveats:** Ollama uses Q4_0, 4 threads and repeat
     penalty 1.1; AnyNPU Q4 uses block-64 4-bit weights, default 3 threads and
     repeat penalty 1.1; outputs differ. AnyNPU Q8/F32 are quality modes. Metal

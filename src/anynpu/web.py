@@ -1,9 +1,9 @@
 """Local web console for AnyNPU.
 
 ``anynpu web`` starts a loopback-only HTTP server that serves a small app for
-viewing the committed benchmark results, reading local system/backend status
-and generating from a local model directory with the AnyNPU Torch or Rust LLM
-engine. It uses only the Python standard library and the existing AnyNPU
+viewing the committed benchmark results, reading local system/backend status,
+chatting with or generating from a local model directory with the AnyNPU Torch
+or Rust LLM engine. It uses only the Python standard library and the existing AnyNPU
 Python modules; no new dependencies are required.
 """
 
@@ -427,6 +427,246 @@ class WebConsole:
                 )
             return result
 
+    def _float_field(
+        self,
+        payload: Dict[str, Any],
+        key: str,
+        default: float,
+        minimum: float,
+        maximum: float,
+    ) -> float:
+        raw = payload.get(key, default)
+        if isinstance(raw, bool):
+            raise ValueError(f"{key} must be a number.")
+        try:
+            value = float(raw)
+        except (TypeError, ValueError) as exc:
+            raise ValueError(f"{key} must be a number.") from exc
+        if not minimum <= value <= maximum:
+            raise ValueError(f"{key} must be between {minimum} and {maximum}.")
+        return value
+
+    def _chat_messages_field(self, payload: Dict[str, Any]) -> list:
+        raw = payload.get("messages")
+        if not isinstance(raw, list) or not raw:
+            raise ValueError("messages must be a non-empty list.")
+        if len(raw) > 60:
+            raise ValueError("Use at most 60 messages per chat request.")
+        messages: list = []
+        total = 0
+        for item in raw:
+            if not isinstance(item, dict):
+                raise ValueError("Each message must be an object with role and content.")
+            role = str(item.get("role") or "").strip().lower()
+            if role not in ("user", "assistant"):
+                raise ValueError("Message roles must be user or assistant.")
+            content = str(item.get("content") or "").strip()
+            if not content:
+                raise ValueError("Message content must not be empty.")
+            if len(content) > 12000:
+                raise ValueError("Each message must be at most 12000 characters.")
+            total += len(content)
+            if total > 48000:
+                raise ValueError(
+                    "Conversation is too long; start a new chat or remove older messages."
+                )
+            messages.append({"role": role, "content": content})
+        if messages[-1]["role"] != "user":
+            raise ValueError("The last message must be from the user.")
+        return messages
+
+    def _chat_system_field(self, payload: Dict[str, Any]) -> str:
+        system = str(payload.get("system") or "").strip()
+        if len(system) > 4000:
+            raise ValueError("System prompt must be at most 4000 characters.")
+        return system
+
+    def _model_context_limit(self, model_path: Path) -> int:
+        config_path = model_path / "config.json"
+        if config_path.is_file():
+            try:
+                config = json.loads(config_path.read_text(encoding="utf-8"))
+                for key in ("max_position_embeddings", "n_positions", "seq_length", "n_ctx"):
+                    value = config.get(key)
+                    if (
+                        isinstance(value, (int, float))
+                        and not isinstance(value, bool)
+                        and value > 0
+                    ):
+                        return max(64, min(int(value), 32768))
+            except Exception:
+                pass
+        return 2048
+
+    def _render_chat_prompt(self, tokenizer: Any, chat_messages: list) -> str:
+        if tokenizer is not None and hasattr(tokenizer, "apply_chat_template"):
+            try:
+                rendered = tokenizer.apply_chat_template(
+                    chat_messages, tokenize=False, add_generation_prompt=True
+                )
+                if isinstance(rendered, str) and rendered.strip():
+                    return rendered
+            except Exception:
+                pass
+        parts: list = []
+        for message in chat_messages:
+            role = message["role"]
+            label = {
+                "system": "System",
+                "user": "User",
+                "assistant": "Assistant",
+            }.get(role, role.title())
+            parts.append(f"### {label}:\n{message['content']}")
+        parts.append("### Assistant:\n")
+        return "\n\n".join(parts)
+
+    def _prepare_chat_input(
+        self,
+        tokenizer: Any,
+        model_path: Path,
+        system: str,
+        messages: list,
+        max_tokens: int,
+    ) -> tuple:
+        chat_messages: list = []
+        if system:
+            chat_messages.append({"role": "system", "content": system})
+        chat_messages.extend(messages)
+        context_limit = self._model_context_limit(model_path)
+        budget = max(16, context_limit - max_tokens - 16)
+        work = [dict(message) for message in chat_messages]
+        rendered = ""
+        tokens: list = []
+        while True:
+            rendered = self._render_chat_prompt(tokenizer, work)
+            if tokenizer is not None:
+                try:
+                    encoded = tokenizer.encode(rendered, add_special_tokens=False)
+                except Exception as exc:
+                    raise ValueError(f"Could not encode chat prompt: {exc}") from exc
+                if hasattr(encoded, "tolist"):
+                    encoded = encoded.tolist()
+                if encoded and isinstance(encoded[0], list):
+                    encoded = encoded[0]
+                tokens = [int(token) for token in encoded]
+            else:
+                tokens = list(rendered.encode("utf-8"))
+            if not tokens:
+                raise ValueError("Chat prompt produced no tokens.")
+            if len(tokens) <= budget:
+                break
+            drop_index = None
+            for index, message in enumerate(work):
+                if message["role"] != "system" and index < len(work) - 1:
+                    drop_index = index
+                    break
+            if drop_index is None:
+                if tokenizer is not None:
+                    tokens = tokens[-budget:]
+                else:
+                    raw = rendered.encode("utf-8")[-budget:]
+                    rendered = raw.decode("utf-8", errors="ignore")
+                    tokens = list(rendered.encode("utf-8"))
+                break
+            work.pop(drop_index)
+            first_non_system = next(
+                (i for i, message in enumerate(work) if message["role"] != "system"),
+                None,
+            )
+            if (
+                first_non_system is not None
+                and work[first_non_system]["role"] == "assistant"
+                and first_non_system < len(work) - 1
+            ):
+                work.pop(first_non_system)
+        return rendered, tokens, len(chat_messages) - len(work), context_limit
+
+    def chat(self, payload: Any) -> Dict[str, Any]:
+        if not isinstance(payload, dict):
+            raise ValueError("Request body must be a JSON object.")
+        model_path = self._model_path(payload)
+        messages = self._chat_messages_field(payload)
+        system = self._chat_system_field(payload)
+        max_tokens = self._int_field(payload, "max_tokens", 128, 1, 256)
+        backend = self._backend_field(payload)
+        penalty = self._penalty_field(payload)
+        temperature = self._float_field(payload, "temperature", 0.0, 0.0, 2.0)
+        top_p = self._float_field(payload, "top_p", 0.95, 0.1, 1.0)
+        with self._generate_lock:
+            resolved = self._resolve_backend(backend)
+            if penalty is None:
+                penalty = 1.1 if resolved == "rust" else 1.0
+            top_p_value = None if temperature <= 0.0 else top_p
+            if resolved == "torch":
+                engine = self._get_torch_engine(model_path, penalty)
+                try:
+                    tokenizer = engine._ensure_tokenizer()
+                except Exception as exc:
+                    raise ValueError(
+                        "This model directory needs a Hugging Face tokenizer for chat."
+                    ) from exc
+                rendered, tokens, truncated, context_limit = self._prepare_chat_input(
+                    tokenizer, model_path, system, messages, max_tokens
+                )
+                output = engine.generate_tokens(
+                    tokens,
+                    max_tokens,
+                    temperature=temperature,
+                    top_p=top_p_value,
+                    seed=0,
+                    repeat_penalty=penalty,
+                )
+                result = dict(output)
+                generated = result.get("tokens", [])
+                try:
+                    text = tokenizer.decode(generated, skip_special_tokens=True)
+                except Exception:
+                    text = engine.decode_tokens(generated)
+                result["text"] = str(text or "").strip()
+                result["backend"] = "torch"
+                result["engine"] = engine.stats()
+            else:
+                engine = self._get_rust_engine(model_path, penalty)
+                tokenizer = load_hf_tokenizer(model_path)
+                rendered, tokens, truncated, context_limit = self._prepare_chat_input(
+                    tokenizer, model_path, system, messages, max_tokens
+                )
+                if tokenizer is not None:
+                    output = engine.generate_tokens(
+                        tokens,
+                        max_tokens,
+                        temperature=temperature,
+                        top_p=top_p_value,
+                        seed=0,
+                    )
+                    result = dict(output)
+                    generated = result.get("tokens", [])
+                    try:
+                        text = tokenizer.decode(generated, skip_special_tokens=True)
+                    except Exception:
+                        text = " ".join(str(token) for token in generated)
+                    result["text"] = str(text or "").strip()
+                else:
+                    output = engine.generate(
+                        rendered,
+                        max_tokens,
+                        tokenizer=None,
+                        temperature=temperature,
+                        top_p=top_p_value,
+                        seed=0,
+                        use_hf_tokenizer=False,
+                    )
+                    result = dict(output)
+                    result["text"] = str(result.get("text") or "").strip()
+                result["backend"] = "rust"
+            result["reply"] = {"role": "assistant", "content": result["text"]}
+            result["chat"] = {
+                "system": system or None,
+                "context_limit": context_limit,
+                "truncated_messages": truncated,
+            }
+            return result
+
     def close(self) -> None:
         with self._generate_lock:
             for key in list(self._engine_order):
@@ -518,12 +758,14 @@ class _WebHandler(BaseHTTPRequestHandler):
     def do_POST(self) -> None:  # noqa: N802 - http.server API
         parsed = urlsplit(self.path)
         try:
-            if parsed.path not in ("/api/generate", "/api/bench"):
+            if parsed.path not in ("/api/generate", "/api/bench", "/api/chat"):
                 self._send_json(404, {"error": "Not found"})
                 return
             payload = self._read_json()
             if parsed.path == "/api/generate":
                 result = self.console.generate(payload)
+            elif parsed.path == "/api/chat":
+                result = self.console.chat(payload)
             else:
                 result = self.console.benchmark(payload)
             self._send_json(200, result)

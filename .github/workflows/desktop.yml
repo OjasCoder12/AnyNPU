@@ -17,16 +17,28 @@ jobs:
       matrix:
         include:
           - os: macos-latest
-            label: macOS
-            artifact: anynpu-desktop-macos
+            label: macOS arm64
+            artifact: anynpu-desktop-macos-arm64
+            path: dist/*.dmg
+          - os: macos-15-intel
+            label: macOS x86_64
+            artifact: anynpu-desktop-macos-x86_64
             path: dist/*.dmg
           - os: windows-latest
-            label: Windows
-            artifact: anynpu-desktop-windows
+            label: Windows x86_64
+            artifact: anynpu-desktop-windows-x86_64
+            path: dist/*.exe
+          - os: windows-11-arm
+            label: Windows arm64
+            artifact: anynpu-desktop-windows-arm64
             path: dist/*.exe
           - os: ubuntu-latest
-            label: Linux
-            artifact: anynpu-desktop-linux
+            label: Linux x86_64
+            artifact: anynpu-desktop-linux-x86_64
+            path: dist/*.tar.gz
+          - os: ubuntu-24.04-arm
+            label: Linux arm64
+            artifact: anynpu-desktop-linux-arm64
             path: dist/*.tar.gz
     steps:
       - uses: actions/checkout@v4

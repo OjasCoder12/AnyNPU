@@ -154,6 +154,10 @@ def build_windows(version: str) -> list[Path]:
     if target.exists():
         target.unlink()
     shutil.copy2(exe_path, target)
+    try:
+        exe_path.unlink()
+    except OSError:
+        pass
     return [target]
 
 

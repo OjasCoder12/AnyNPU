@@ -1,18 +1,21 @@
 # AnyNPU 1.0.0
 
-**First production release of AnyNPU: a cross-platform NPU runtime driver and universal model runtime with accelerated ONNX inference, low-RAM staged execution, adaptive training acceleration, a Rust CPU LLM engine, a PyTorch/Triton accelerator LLM backend, a local web console and desktop apps for macOS, Windows and Linux.**
+**First production release of AnyNPU: a cross-platform NPU runtime driver and universal model runtime with accelerated ONNX inference, low-RAM staged execution, adaptive training acceleration, a Rust CPU LLM engine, a PyTorch/Triton accelerator LLM backend, a local web console with multi-turn chat, and desktop apps for macOS (arm64 and Intel), Windows (x64 and ARM64) and Linux (x86_64 and ARM64).**
 
 ## Download assets
 
 | Asset | Platform |
 |---|---|
-| `AnyNPU-Console-1.0.0-macOS-arm64.dmg` | macOS (Apple Silicon) desktop app |
-| `AnyNPU-Console-1.0.0-windows-x86_64.exe` | Windows x64 desktop app |
+| `AnyNPU-Console-1.0.0-macOS-arm64.dmg` | macOS Apple Silicon (arm64) desktop app |
+| `AnyNPU-Console-1.0.0-macOS-x86_64.dmg` | macOS Intel (x86_64) desktop app |
+| `AnyNPU-Console-1.0.0-windows-x86_64.exe` | Windows x86_64 desktop app |
+| `AnyNPU-Console-1.0.0-windows-arm64.exe` | Windows ARM64 desktop app |
 | `AnyNPU-Console-1.0.0-linux-x86_64.tar.gz` | Linux x86_64 desktop app (standalone executable + `.desktop` entry) |
+| `AnyNPU-Console-1.0.0-linux-arm64.tar.gz` | Linux ARM64 desktop app (standalone executable + `.desktop` entry) |
 | `anynpu-1.0.0-py3-none-any.whl` | Python wheel |
 | `anynpu-1.0.0.tar.gz` | Python source archive |
 | `SHA256SUMS` | SHA-256 checksums for the wheel and source archive |
-| `SHA256SUMS-desktop.txt` | SHA-256 checksums for the three desktop apps |
+| `SHA256SUMS-desktop.txt` | SHA-256 checksums for all six desktop apps |
 
 The desktop bundle starts the local console on `127.0.0.1:8766` (or a free port), opens it in the browser and shows a small control window. It bundles the web assets, the committed benchmark results, numpy and the native Rust LLM library; Torch/transformers are excluded to keep downloads small. The macOS DMG is ad-hoc signed and not notarized, so the first launch on another Mac may need right-click → Open (or `xattr -dr com.apple.quarantine "/Applications/AnyNPU Console.app"`).
 
@@ -20,7 +23,8 @@ The desktop bundle starts the local console on `127.0.0.1:8766` (or a free port)
 
 ### Local web console and desktop app
 
-- `anynpu web` — stdlib-only loopback HTTP console with three tabs:
+- `anynpu web` — stdlib-only loopback HTTP console with four tabs:
+  - **Chat**: multi-turn conversations with a local model through the Torch/Rust engine, per-conversation system prompt and sampling controls, conversation sidebar (new/rename/delete), auto titles, safe markdown-lite rendering with copy buttons and fenced code blocks, regenerate last reply, Markdown export, browser-local history, and automatic context trimming (`POST /api/chat`).
   - **Benchmarks**: committed Colab T4 and Apple M1 results, single-stream comparison, metric-switchable batch-scaling chart, searchable/sortable/paginated results table with CSV/JSON export, and a **live benchmark** runner (`POST /api/bench`) that measures a local model on the current machine.
   - **Generate**: keyboard-accessible model directory combobox with recent model suggestions, auto-growing prompt composer, backend/token/repeat-penalty controls, copy/download output, and browser-local session history (`POST /api/generate`).
   - **System**: live environment and backend status, backend cards, HTTP API reference and diagnostics export.
@@ -88,11 +92,11 @@ sha256sum -c SHA256SUMS-desktop.txt     # desktop apps
 
 ## Verification performed for this release
 
-- Python base suite: **368 passed, 24 skipped** (skips require optional `onnx` or torch extras); optional-tools suite: **392 passed**.
+- Python base suite: **370 passed, 24 skipped** (skips require optional `onnx` or torch extras); optional-tools suite: **394 passed**.
 - Rust workspace: **81 passed**; release build succeeds; native library bundled into all desktop apps.
 - Smoke test: **20 passed, 0 failed, 1 skipped** without `onnx`.
-- Web console: `node --check` and Hallmark `sloplint --scope app` clean; browser-tested generation, model picker, output/history and live benchmark flows; web/desktop tests **6 passed**; ruff clean.
-- Desktop builds: macOS DMG built locally and verified (`hdiutil verify`); macOS, Windows and Linux desktop jobs all passed in GitHub Actions; SHA-256 checksums verified for all three artifacts. Windows and Linux apps were built in CI (not executed on those operating systems here).
+- Web console: `node --check` and Hallmark `sloplint --scope app` clean; browser-tested chat, generation, model picker, output/history and live benchmark flows; web/desktop tests **8 passed**; ruff clean.
+- Desktop builds: macOS arm64 DMG built locally and verified (`hdiutil verify`); all six desktop jobs (macOS arm64/x86_64, Windows x64/ARM64, Linux x86_64/ARM64) passed in GitHub Actions; SHA-256 checksums verified for every artifact. Windows, Linux and Intel macOS apps were built in CI (not executed on those operating systems here).
 - Benchmarks: raw T4 data in `benchmarks/smollm-135m-t4-colab.json`; M1 CPU data in `benchmarks/smollm-135m-m1-cpu.json`; full method/caveat notes in `docs/COLAB_T4.md` and `benchmarks/README.md`.
 
 ## Known limitations
@@ -100,7 +104,7 @@ sha256sum -c SHA256SUMS-desktop.txt     # desktop apps
 - Single-stream Triton decode is greedy-only and limited to 256 cache positions; other sampling settings and longer sequences fall back to fp16 paths; batched decode stays fp16.
 - Single-stream AnyNPU uses int8 group-64 weights (higher precision than Ollama's Q4_0), so that comparison is not bit-for-bit quantization-equivalent; exact measurements and caveats are documented.
 - CPU throughput varies with shared-machine load; Q4 is lossy and SmolLM-135M greedy output needs repeat penalty 1.1 (Q8/F32 are quality modes).
-- The desktop bundle uses the Rust CPU LLM engine and reports the Torch backend unavailable; use the Python package with `anynpu[hf]` for CUDA/Torch generation.
+- The desktop bundle uses the Rust CPU LLM engine and reports the Torch backend unavailable; use the Python package with `anynpu[hf]` for CUDA/Torch generation or chat. Chat conversations are stored only in the browser; long chats are trimmed server-side to the model context window and trimmed turns are reported in the response.
 - NPU acceleration depends on vendor runtime/EP support; multiple vendor EP/training paths are declared `implemented_hardware_validation_pending` and covered by simulated-runtime contract tests rather than physical vendor hardware here. Core ML EP trace attribution does not prove ANE-vs-GPU placement.
 - AnyNPU is a user-mode runtime layer, not a kernel-mode driver; vendor drivers/runtimes must be installed separately. TorchScript/sklearn/ONNX models are code-like inputs; load only trusted models.
 
