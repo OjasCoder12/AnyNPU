@@ -13,6 +13,7 @@ features honestly, and the Torch backend is reported separately.
 
 from __future__ import annotations
 
+import importlib.util
 import inspect
 import os
 import statistics
@@ -267,6 +268,11 @@ class TorchLlmEngine:
         self._cache_kwarg = self._detect_cache_kwarg()
         self.attention = str(getattr(config, "_attn_implementation", "unknown"))
         self._use_generate_fallback = False
+        self._triton_decoder: Optional[Any] = None
+        self._triton_failed = False
+        self.triton_error: Optional[str] = None
+        self.quantization: Optional[str] = None
+        self.cuda_graph = False
 
     def _load_tokenizer(self) -> Optional[Any]:
         try:
@@ -315,6 +321,18 @@ class TorchLlmEngine:
     def stats(self) -> Dict[str, Any]:
         torch = self.torch
         parameter = next(self.model.parameters(), None)
+        if (
+            self._triton_decoder is not None
+            and not self._triton_failed
+            and self._triton_decode_supported()
+        ):
+            decode_mode = self._triton_decoder.decode_mode
+        elif self._use_static_decode:
+            decode_mode = "static-cache-generate"
+        elif self._use_generate_fallback:
+            decode_mode = "generate-fallback"
+        else:
+            decode_mode = "eager-manual"
         info: Dict[str, Any] = {
             "backend": "torch",
             "model": os.path.basename(self.model_dir.rstrip("/")) or self.model_dir,
@@ -328,15 +346,22 @@ class TorchLlmEngine:
             "attention": self.attention,
             "compile": self.compile_requested,
             "compiled": self.compiled,
-            "decode_mode": "static-cache-generate"
-            if self._use_static_decode
-            else ("generate-fallback" if self._use_generate_fallback else "eager-manual"),
+            "decode_mode": decode_mode,
             "tokenizer": "hf" if self.tokenizer is not None else "none",
             "note": "PyTorch/Transformers accelerator backend; separate from the "
             "CPU-only Rust anynpu-llm engine.",
         }
+        if self.quantization:
+            info["quantization"] = self.quantization
+            info["quantization_scope"] = (
+                "single-stream Triton CUDA-graph decoder; batched decode stays fp16"
+            )
+        if self.cuda_graph:
+            info["cuda_graph"] = True
         if self.compile_error:
             info["compile_error"] = self.compile_error
+        if self.triton_error:
+            info["triton_error"] = self.triton_error
         if self.device.type == "cuda":
             try:
                 index = self.device.index or torch.cuda.current_device()
@@ -371,6 +396,52 @@ class TorchLlmEngine:
             self.torch.cuda.synchronize()
         elif self.device.type == "mps" and hasattr(self.torch, "mps"):
             self.torch.mps.synchronize()
+
+    def _triton_decode_supported(self) -> bool:
+        if self.device.type != "cuda" or not self.compile_requested:
+            return False
+        if self.dtype != getattr(self.torch, "float16", None):
+            return False
+        try:
+            return importlib.util.find_spec("triton") is not None
+        except Exception:
+            return False
+
+    def _ensure_triton_decoder(
+        self, prompt_tokens: Sequence[int], max_new_tokens: int
+    ) -> Optional[Any]:
+        if not self._triton_decode_supported() or self._triton_failed:
+            return None
+        needed = len(prompt_tokens) + int(max_new_tokens) - 1
+        if needed <= 64:
+            capacity = 64
+        elif needed <= 128:
+            capacity = 128
+        elif needed <= 256:
+            capacity = 256
+        else:
+            return None
+        if (
+            self._triton_decoder is not None
+            and self._triton_decoder.max_cache_len >= capacity
+        ):
+            return self._triton_decoder
+        try:
+            from .torch_llm_triton import Int8TritonGraphDecoder
+
+            decoder = Int8TritonGraphDecoder(
+                self.model, self.device, max_cache_len=capacity
+            )
+        except Exception as exc:
+            self.triton_error = f"{type(exc).__name__}: {exc}"
+            self._triton_failed = True
+            self._triton_decoder = None
+            return None
+        self._triton_decoder = decoder
+        self.quantization = decoder.quantization
+        self.cuda_graph = True
+        self.compiled = True
+        return decoder
 
     def _output_cache(self, output: Any) -> Any:
         cache = getattr(output, "cache", None)
@@ -556,6 +627,34 @@ class TorchLlmEngine:
             raise LLMError("prompt token list must not be empty")
         if int(max_new_tokens) < 1:
             raise LLMError("max_new_tokens must be >= 1")
+        greedy = (not temperature or float(temperature) <= 0.0) and (
+            repeat_penalty is None or float(repeat_penalty) == 1.0
+        )
+        if greedy and self._triton_decode_supported():
+            decoder = self._ensure_triton_decoder(token_list, int(max_new_tokens))
+            if decoder is not None:
+                try:
+                    self._synchronize()
+                    elapsed_ms, generated = decoder.timed_generate(
+                        token_list, int(max_new_tokens)
+                    )
+                    return {
+                        "tokens": generated,
+                        "generated_tokens": len(generated),
+                        "prompt_tokens": len(token_list),
+                        "prefill_ms": 0.0,
+                        "decode_ms": round(elapsed_ms, 4),
+                        "total_ms": round(elapsed_ms, 4),
+                        "finish_reason": "length",
+                        "error": None,
+                        "backend": "torch",
+                        "device": str(self.device),
+                        "decode_mode": decoder.decode_mode,
+                        "quantization": decoder.quantization,
+                    }
+                except Exception as exc:
+                    self.triton_error = f"{type(exc).__name__}: {exc}"
+                    self._triton_failed = True
         if self._use_static_decode:
             try:
                 input_ids = torch.tensor(
@@ -700,7 +799,21 @@ class TorchLlmEngine:
             input_ids = torch.tensor(
                 [token_list] * batch, dtype=torch.long, device=self.device
             )
-            use_static = batch == 1 and self._use_static_decode
+            use_triton = False
+            decoder: Optional[Any] = None
+            if batch == 1 and self._triton_decode_supported():
+                decoder = self._ensure_triton_decoder(token_list, int(max_new_tokens))
+                use_triton = decoder is not None
+            if use_triton and decoder is not None:
+                try:
+                    for _ in range(max(0, int(warmup))):
+                        decoder.timed_generate(token_list, int(max_new_tokens))
+                except Exception as exc:
+                    self.triton_error = f"{type(exc).__name__}: {exc}"
+                    self._triton_failed = True
+                    use_triton = False
+                    decoder = None
+            use_static = (not use_triton) and batch == 1 and self._use_static_decode
             if use_static:
                 try:
                     for _ in range(max(0, int(warmup))):
@@ -709,7 +822,7 @@ class TorchLlmEngine:
                     self.compile_error = f"{type(exc).__name__}: {exc}"
                     self._use_static_decode = False
                     use_static = False
-            if not use_static:
+            if not use_static and not use_triton:
                 warmup_tokens = min(8, int(max_new_tokens))
                 try:
                     for _ in range(max(0, int(warmup))):
@@ -734,7 +847,12 @@ class TorchLlmEngine:
             times: List[float] = []
             try:
                 for _ in range(int(runs)):
-                    if use_static:
+                    if use_triton and decoder is not None:
+                        elapsed_ms, _tokens = decoder.timed_generate(
+                            token_list, int(max_new_tokens)
+                        )
+                        times.append(elapsed_ms)
+                    elif use_static:
                         elapsed_ms, _output = self._generate_static_timed(
                             input_ids, int(max_new_tokens)
                         )
@@ -749,7 +867,9 @@ class TorchLlmEngine:
             throughputs = [tokens_per_run / (ms / 1000.0) for ms in times]
             utils = [sample[0] for sample in samples]
             memories = [sample[1] for sample in samples]
-            if use_static:
+            if use_triton and decoder is not None:
+                mode = decoder.decode_mode
+            elif use_static:
                 mode = "static-cache-generate"
             elif self._use_generate_fallback:
                 mode = "generate"
@@ -767,6 +887,8 @@ class TorchLlmEngine:
                 "gpu_memory_max_mib": max(memories) if memories else None,
                 "mode": mode,
             }
+            if use_triton and decoder is not None:
+                row["quantization"] = decoder.quantization
             rows.append(row)
         best = max(rows, key=lambda row: row["median_tokens_per_s"]) if rows else None
         single = next((row for row in rows if row["batch"] == 1), None)
