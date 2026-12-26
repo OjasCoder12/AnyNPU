@@ -222,8 +222,19 @@ class Int8TritonGraphDecoder:
             raise ValueError(f"unsupported model_type {model_type!r}")
         if getattr(config, "sliding_window", None) is not None:
             raise ValueError("sliding-window attention is not supported")
-        if getattr(config, "rope_scaling", None):
-            raise ValueError("scaled RoPE is not supported")
+        rope_scaling = getattr(config, "rope_scaling", None)
+        if rope_scaling:
+            if not isinstance(rope_scaling, dict):
+                raise ValueError("scaled RoPE is not supported")
+            rope_type = str(
+                rope_scaling.get("rope_type", rope_scaling.get("type", "default"))
+            ).lower()
+            factor = rope_scaling.get("factor")
+            identity_factor = factor is None or float(factor) == 1.0
+            if rope_type != "default" and not (
+                rope_type in ("linear", "dynamic") and identity_factor
+            ):
+                raise ValueError("scaled RoPE is not supported")
         self.hidden = int(config.hidden_size)
         self.inter = int(config.intermediate_size)
         self.n_heads = int(config.num_attention_heads)
