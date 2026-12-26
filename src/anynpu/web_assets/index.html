@@ -69,6 +69,10 @@
                   </button>
                   <ul class="listbox" id="chat-model-listbox" role="listbox" aria-labelledby="chat-model-label" hidden></ul>
                 </div>
+                <div class="hint-row">
+                  <p class="hint" id="chat-model-hint">Checking local models…</p>
+                  <button class="btn btn--quiet btn--small" id="chat-model-refresh" type="button">refresh models</button>
+                </div>
               </div>
               <div class="field">
                 <label for="chat-system">system prompt</label>
@@ -141,7 +145,10 @@
               </button>
               <ul class="listbox" id="model-listbox" role="listbox" aria-labelledby="model-label" hidden></ul>
             </div>
-            <p class="hint" id="model-hint">Recent model directories are remembered in this browser. A local Hugging Face model folder is required.</p>
+            <div class="hint-row">
+              <p class="hint" id="model-hint">Checking local models…</p>
+              <button class="btn btn--quiet btn--small" id="model-refresh" type="button">refresh models</button>
+            </div>
           </div>
 
           <div class="form-row form-row--settings">

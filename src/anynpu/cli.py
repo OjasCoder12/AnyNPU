@@ -1707,6 +1707,7 @@ def cmd_web(args: argparse.Namespace) -> int:
         port=args.port,
         model=args.model,
         benchmarks_dir=args.benchmarks_dir,
+        models_dirs=args.models_dir,
         quiet=args.quiet,
     )
     host, port = server.server_address[0], server.server_address[1]
@@ -2217,6 +2218,13 @@ def build_parser() -> argparse.ArgumentParser:
         "--benchmarks-dir",
         default=None,
         help="Directory holding benchmark JSON files (default: auto-detect benchmarks/).",
+    )
+    p.add_argument(
+        "--models-dir",
+        action="append",
+        default=[],
+        metavar="PATH",
+        help="Directory to scan for local model folders (repeatable; default: ./models, ~/models, ~/Models, ~/.anynpu/models and the Hugging Face cache).",
     )
     p.add_argument("--quiet", action="store_true", help="Suppress per-request log lines.")
     p.set_defaults(func=cmd_web)

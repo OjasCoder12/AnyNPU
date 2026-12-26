@@ -32,6 +32,13 @@ def _build_parser() -> argparse.ArgumentParser:
         default=None,
         help="Directory holding benchmark JSON files (default: auto-detect).",
     )
+    parser.add_argument(
+        "--models-dir",
+        action="append",
+        default=[],
+        metavar="PATH",
+        help="Directory to scan for local model folders (repeatable; default: ./models, ~/models, ~/.anynpu/models and the Hugging Face cache).",
+    )
     parser.add_argument("--no-browser", action="store_true", help="Do not open the default browser.")
     parser.add_argument("--no-window", action="store_true", help="Do not show the tkinter control window.")
     parser.add_argument("--quiet", action="store_true", help="Suppress per-request web server log lines.")
@@ -52,13 +59,21 @@ def _display_host(host: str) -> str:
     return host
 
 
-def _start_server(host: str, port: int, model: Optional[str], benchmarks_dir: Optional[str], quiet: bool):
+def _start_server(
+    host: str,
+    port: int,
+    model: Optional[str],
+    benchmarks_dir: Optional[str],
+    models_dirs: Optional[Sequence[str]],
+    quiet: bool,
+):
     try:
         return create_web_server(
             host=host,
             port=port,
             model=model,
             benchmarks_dir=benchmarks_dir,
+            models_dirs=models_dirs,
             quiet=quiet,
         )
     except OSError:
@@ -71,6 +86,7 @@ def _start_server(host: str, port: int, model: Optional[str], benchmarks_dir: Op
             port=0,
             model=model,
             benchmarks_dir=benchmarks_dir,
+            models_dirs=models_dirs,
             quiet=quiet,
         )
 
@@ -178,7 +194,14 @@ def _show_window(root, url: str, stop) -> None:
 
 def main(argv: Optional[Sequence[str]] = None) -> int:
     args = _build_parser().parse_args(argv)
-    server = _start_server(args.host, args.port, args.model, args.benchmarks_dir, args.quiet)
+    server = _start_server(
+        args.host,
+        args.port,
+        args.model,
+        args.benchmarks_dir,
+        args.models_dir,
+        args.quiet,
+    )
     host, port = server.server_address[0], server.server_address[1]
     url = f"http://{_display_host(host)}:{port}"
 

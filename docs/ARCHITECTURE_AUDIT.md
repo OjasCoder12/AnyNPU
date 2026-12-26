@@ -300,11 +300,11 @@ Environment: Apple M1, 8 GB RAM, macOS arm64, Python 3.13.1, onnxruntime
 |---|---|---|
 | Rust workspace | `cd rust && cargo test --workspace` | **81 passed, 0 failed** |
 | Rust release build | `cd rust && cargo build --release --workspace` | success (`anynpu-rs`, `libanynpu_python.dylib`) |
-| Python base suite | `PYTHONPATH=src python3 -m pytest -q` | **370 passed, 24 skipped** (skips require optional `onnx` for prepare/low-RAM/TorchScript-onnx tests) |
-| Python with optional tools installed | `PYTHONPATH=/tmp/anynpu-tools:src python3 -m pytest -q` | **394 passed** |
+| Python base suite | `PYTHONPATH=src python3 -m pytest -q` | **372 passed, 24 skipped** (skips require optional `onnx` for prepare/low-RAM/TorchScript-onnx tests) |
+| Python with optional tools installed | `PYTHONPATH=/tmp/anynpu-tools:src python3 -m pytest -q` | **396 passed** |
 | New audit/feature tests | 6 new test files | **41 passed** |
 | Lint | `ruff check src tests --select F,E9` | **All checks passed** |
-| Web console + desktop launcher tests | `PYTHONPATH=src python3 -m pytest -q tests/test_web.py tests/test_desktop.py` | **8 passed** |
+| Web console + desktop launcher tests | `PYTHONPATH=src python3 -m pytest -q tests/test_web.py tests/test_desktop.py` | **10 passed** |
 | Web console static gates | `node --check src/anynpu/web_assets/app.js`; Hallmark `sloplint --scope app` | **JS_OK, 0 FAIL / 0 WARN** |
 | Desktop artifacts | `python scripts/build_desktop.py` locally; `.github/workflows/desktop.yml` matrix in CI | macOS arm64 DMG built and verified locally (`dist/AnyNPU-Console-1.0.0-macOS-arm64.dmg`; frozen app served `/api/overview` and bundled benchmarks); macOS x86_64, Windows x64/ARM64 and Linux x86_64/ARM64 built in CI via PyInstaller (`macos-15-intel`, `windows-latest`, `windows-11-arm`, `ubuntu-latest`, `ubuntu-24.04-arm`) |
 | Smoke test | `PYTHONPATH=src python3 scripts/smoke_test.py` | **20 passed, 0 failed, 1 skipped** (`onnx` not installed) |

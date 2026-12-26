@@ -22,6 +22,10 @@
       activeId: null,
       sending: false,
     },
+    detectedModels: [],
+    detectedRoots: [],
+    modelScanError: null,
+    modelsLoading: false,
   };
 
   function $(selector, root) {
@@ -899,6 +903,9 @@
     var modelField = field("model directory", modelInput);
     modelField.className = "field field--wide";
     form.appendChild(modelField);
+    var benchHint = el("p", "hint", "checking local models…");
+    benchHint.id = "bench-model-hint";
+    form.appendChild(benchHint);
 
     var grid = el("div", "field-grid");
 
@@ -958,6 +965,7 @@
     var resultsHolder = el("div", "live-results");
     resultsHolder.setAttribute("aria-live", "polite");
     section.appendChild(resultsHolder);
+    updateModelHints();
 
     form.addEventListener("submit", async function (event) {
       event.preventDefault();
@@ -1294,8 +1302,113 @@
     if (state.overview && state.overview.default_model) {
       add(String(state.overview.default_model));
     }
+    state.detectedModels.forEach(function (model) {
+      if (model && typeof model.path === "string") {
+        add(model.path);
+      }
+    });
     state.recentModels.forEach(add);
     return list;
+  }
+
+  function modelMeta(path) {
+    for (var i = 0; i < state.detectedModels.length; i += 1) {
+      if (state.detectedModels[i].path === path) {
+        return state.detectedModels[i];
+      }
+    }
+    return null;
+  }
+
+  function updateModelHints() {
+    var hint;
+    if (state.modelsLoading) {
+      hint = "scanning for local models…";
+    } else if (state.modelScanError) {
+      hint = "auto-detect failed: " + state.modelScanError;
+    } else if (state.detectedModels.length) {
+      hint =
+        state.detectedModels.length +
+        " local model" +
+        (state.detectedModels.length === 1 ? "" : "s") +
+        " auto-detected · pick one from the list or type a path.";
+    } else {
+      hint = "No local models auto-detected. Put a model folder in ~/models or pass --models-dir.";
+    }
+    var title = state.detectedRoots && state.detectedRoots.length
+      ? "scanned: " + state.detectedRoots.join(", ")
+      : "";
+    ["#model-hint", "#chat-model-hint", "#bench-model-hint"].forEach(function (selector) {
+      var node = $(selector);
+      if (node) {
+        node.textContent = hint;
+        node.title = title;
+      }
+    });
+    ["#model-refresh", "#chat-model-refresh"].forEach(function (selector) {
+      var button = $(selector);
+      if (button) {
+        button.disabled = state.modelsLoading;
+        button.textContent = state.modelsLoading ? "scanning…" : "refresh models";
+      }
+    });
+  }
+
+  function maybeAutoFillModels() {
+    if (!state.detectedModels.length) {
+      return;
+    }
+    var defaultModel = state.overview && state.overview.default_model
+      ? String(state.overview.default_model)
+      : "";
+    var target = defaultModel || state.detectedModels[0].path;
+    ["#model", "#bench-model"].forEach(function (selector) {
+      var input = $(selector);
+      if (input && !input.value.trim()) {
+        input.value = target;
+      }
+    });
+    var conversation = activeChat();
+    if (conversation && !conversation.model && !conversation.messages.length) {
+      conversation.model = target;
+      conversation.updatedAt = Date.now();
+      saveChats();
+      renderChatSettings();
+      renderChatThread();
+    }
+  }
+
+  async function loadDetectedModels() {
+    state.modelsLoading = true;
+    state.modelScanError = null;
+    updateModelHints();
+    try {
+      var data = await fetchJson("/api/models");
+      state.detectedModels = Array.isArray(data.models)
+        ? data.models.filter(function (model) {
+            return model && typeof model.path === "string" && model.path;
+          })
+        : [];
+      state.detectedRoots = Array.isArray(data.roots) ? data.roots : [];
+    } catch (error) {
+      state.detectedModels = [];
+      state.detectedRoots = [];
+      state.modelScanError = error.message || "could not scan local models";
+    }
+    state.modelsLoading = false;
+    refreshModelOptions();
+    maybeAutoFillModels();
+  }
+
+  function setupModelDiscovery() {
+    ["#model-refresh", "#chat-model-refresh"].forEach(function (selector) {
+      var button = $(selector);
+      if (button) {
+        button.addEventListener("click", function () {
+          loadDetectedModels();
+        });
+      }
+    });
   }
 
   function refreshModelOptions() {
@@ -1308,6 +1421,7 @@
         datalist.appendChild(option);
       });
     }
+    updateModelHints();
   }
 
   function rememberModel(path) {
@@ -1370,6 +1484,18 @@
         option.setAttribute("role", "option");
         option.setAttribute("aria-selected", "false");
         option.textContent = value;
+        var meta = modelMeta(value);
+        if (meta) {
+          option.title =
+            meta.name +
+            " · " +
+            (meta.model_type || "unknown") +
+            " · " +
+            (meta.format || "weights") +
+            (meta.has_tokenizer ? " · tokenizer" : "");
+        } else {
+          option.title = "recent model directory";
+        }
         option.addEventListener("mousedown", function (event) {
           event.preventDefault();
           choose(index);
@@ -2783,6 +2909,7 @@
     [
       ["GET", "/api/overview", "system and backend snapshot"],
       ["GET", "/api/benchmarks", "committed benchmark JSON files, or an empty-state note"],
+      ["GET", "/api/models", "auto-detected local model directories and scanned roots"],
       ["POST", "/api/chat", "multi-turn chat with a local model directory"],
       ["POST", "/api/generate", "generate from a local model directory"],
       ["POST", "/api/bench", "run a live benchmark on this machine"],
@@ -2970,7 +3097,10 @@
     setupGenerate();
     setupHistory();
     setupChat();
-    primeOverview();
+    setupModelDiscovery();
+    primeOverview().then(function () {
+      loadDetectedModels();
+    });
     loadBenchmarks();
   }
 

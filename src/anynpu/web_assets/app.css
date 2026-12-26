@@ -1314,3 +1314,15 @@ th[aria-sort="descending"] .sort-indicator {
     max-height: 55vh;
   }
 }
+
+.hint-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-xs);
+}
+
+.hint-row .hint {
+  flex: 1 1 12rem;
+}

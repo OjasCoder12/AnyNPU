@@ -321,3 +321,68 @@ def test_web_console_chat_truncates_old_turns(tmp_path):
         assert len(tokens) <= 46
     finally:
         console.close()
+
+
+def test_web_console_detects_local_models(tmp_path, monkeypatch):
+    monkeypatch.setenv("ANYNPU_MODELS_DIRS", "")
+    models_root = tmp_path / "models"
+    good = models_root / "SmolLM-135M"
+    good.mkdir(parents=True)
+    (good / "config.json").write_text(
+        '{"model_type": "llama", "architectures": ["LlamaForCausalLM"]}',
+        encoding="utf-8",
+    )
+    (good / "model.safetensors").write_bytes(b"weights")
+    (good / "tokenizer.json").write_text("{}", encoding="utf-8")
+    incomplete = models_root / "not-a-model"
+    incomplete.mkdir()
+    (incomplete / "config.json").write_text("{}", encoding="utf-8")
+
+    hub = tmp_path / "hub"
+    snapshot = hub / "models--org--demo" / "snapshots" / "abc"
+    snapshot.mkdir(parents=True)
+    (snapshot / "config.json").write_text('{"model_type": "qwen2"}', encoding="utf-8")
+    (snapshot / "pytorch_model.bin").write_bytes(b"weights")
+
+    server, thread, base = _start_server(
+        benchmarks_dir=str(tmp_path),
+        models_dirs=[str(models_root), str(hub)],
+    )
+    try:
+        _, body = _get(f"{base}/api/models")
+        payload = json.loads(body)
+        by_path = {item["path"]: item for item in payload["models"]}
+        good_path = str(good.resolve())
+        snapshot_path = str(snapshot.resolve())
+        assert good_path in by_path
+        assert snapshot_path in by_path
+        assert str(incomplete.resolve()) not in by_path
+        assert by_path[good_path]["format"] == "safetensors"
+        assert by_path[good_path]["model_type"] == "LlamaForCausalLM"
+        assert by_path[good_path]["has_tokenizer"] is True
+        assert by_path[snapshot_path]["name"] == "org/demo"
+        assert by_path[snapshot_path]["format"] == "pytorch"
+        assert by_path[snapshot_path]["source"] == "huggingface-cache"
+        assert payload["count"] >= 2
+        assert str(models_root.resolve()) in payload["roots"]
+    finally:
+        server.shutdown()
+        server.server_close()
+        server.console.close()
+        thread.join(timeout=2)
+
+
+def test_model_discovery_reads_env_and_skips_duplicates(tmp_path, monkeypatch):
+    from anynpu.model_discovery import discover_local_models
+
+    root = tmp_path / "models"
+    model = root / "tiny"
+    model.mkdir(parents=True)
+    (model / "config.json").write_text('{"model_type": "llama"}', encoding="utf-8")
+    (model / "model.safetensors").write_bytes(b"weights")
+    monkeypatch.setenv("ANYNPU_MODELS_DIRS", str(root))
+    first = discover_local_models()
+    second = discover_local_models([str(root)])
+    paths = [item["path"] for item in first["models"]]
+    assert paths.count(str(model.resolve())) == 1
+    assert str(model.resolve()) in [item["path"] for item in second["models"]]

@@ -24,6 +24,7 @@ The desktop bundle starts the local console on `127.0.0.1:8766` (or a free port)
 ### Local web console and desktop app
 
 - `anynpu web` — stdlib-only loopback HTTP console with four tabs:
+  - **Local model auto-detection**: scans `./models`, `~/models`, `~/Models`, `~/.anynpu/models`, the Hugging Face cache and `--models-dir`/`ANYNPU_MODELS_DIRS` locations, fills empty model fields with the default or first detected model, and lists detected models in the chat, generate and live-benchmark pickers (`GET /api/models`).
   - **Chat**: multi-turn conversations with a local model through the Torch/Rust engine, per-conversation system prompt and sampling controls, conversation sidebar (new/rename/delete), auto titles, safe markdown-lite rendering with copy buttons and fenced code blocks, regenerate last reply, Markdown export, browser-local history, and automatic context trimming (`POST /api/chat`).
   - **Benchmarks**: committed Colab T4 and Apple M1 results, single-stream comparison, metric-switchable batch-scaling chart, searchable/sortable/paginated results table with CSV/JSON export, and a **live benchmark** runner (`POST /api/bench`) that measures a local model on the current machine.
   - **Generate**: keyboard-accessible model directory combobox with recent model suggestions, auto-growing prompt composer, backend/token/repeat-penalty controls, copy/download output, and browser-local session history (`POST /api/generate`).
@@ -92,10 +93,10 @@ sha256sum -c SHA256SUMS-desktop.txt     # desktop apps
 
 ## Verification performed for this release
 
-- Python base suite: **370 passed, 24 skipped** (skips require optional `onnx` or torch extras); optional-tools suite: **394 passed**.
+- Python base suite: **372 passed, 24 skipped** (skips require optional `onnx` or torch extras); optional-tools suite: **396 passed**.
 - Rust workspace: **81 passed**; release build succeeds; native library bundled into all desktop apps.
 - Smoke test: **20 passed, 0 failed, 1 skipped** without `onnx`.
-- Web console: `node --check` and Hallmark `sloplint --scope app` clean; browser-tested chat, generation, model picker, output/history and live benchmark flows; web/desktop tests **8 passed**; ruff clean.
+- Web console: `node --check` and Hallmark `sloplint --scope app` clean; browser-tested auto-detected model pickers, chat, generation, output/history and live benchmark flows; web/desktop tests **10 passed**; ruff clean.
 - Desktop builds: macOS arm64 DMG built locally and verified (`hdiutil verify`); all six desktop jobs (macOS arm64/x86_64, Windows x64/ARM64, Linux x86_64/ARM64) passed in GitHub Actions; SHA-256 checksums verified for every artifact. Windows, Linux and Intel macOS apps were built in CI (not executed on those operating systems here).
 - Benchmarks: raw T4 data in `benchmarks/smollm-135m-t4-colab.json`; M1 CPU data in `benchmarks/smollm-135m-m1-cpu.json`; full method/caveat notes in `docs/COLAB_T4.md` and `benchmarks/README.md`.
 

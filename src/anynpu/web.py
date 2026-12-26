@@ -15,12 +15,13 @@ import sys
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from typing import Any, Dict, Optional
+from typing import Any, Dict, Optional, Sequence
 from urllib.parse import urlsplit
 
 from . import __version__
 from .errors import AnyNPUError
 from .llm import RustLlmEngine, benchmark_generation, llm_info, load_hf_tokenizer
+from .model_discovery import discover_local_models
 from .torch_llm import TorchLlmEngine, torch_llm_info
 
 DEFAULT_WEB_HOST = "127.0.0.1"
@@ -69,10 +70,12 @@ class WebConsole:
         *,
         model: Optional[str] = None,
         benchmarks_dir: Optional[str] = None,
+        models_dirs: Optional[Sequence[str]] = None,
     ) -> None:
         self.model = model
         self.benchmarks_dir = find_benchmarks_dir(benchmarks_dir)
         self.explicit_benchmarks_dir = benchmarks_dir
+        self.models_dirs = list(models_dirs or [])
         self._generate_lock = threading.Lock()
         self._engines: Dict[str, Any] = {}
         self._engine_order: list = []
@@ -104,6 +107,9 @@ class WebConsole:
                 "max_cached_engines": MAX_WEB_ENGINES,
             },
         }
+
+    def local_models(self) -> Dict[str, Any]:
+        return discover_local_models(self.models_dirs)
 
     def benchmarks(self) -> Dict[str, Any]:
         payload: Dict[str, Any] = {
@@ -746,6 +752,8 @@ class _WebHandler(BaseHTTPRequestHandler):
                 self._send_json(200, self.console.system_snapshot())
             elif path == "/api/benchmarks":
                 self._send_json(200, self.console.benchmarks())
+            elif path == "/api/models":
+                self._send_json(200, self.console.local_models())
             elif path == "/favicon.ico":
                 self._send_bytes(204, b"", "image/x-icon")
             else:
@@ -783,10 +791,15 @@ def create_web_server(
     port: int = DEFAULT_WEB_PORT,
     model: Optional[str] = None,
     benchmarks_dir: Optional[str] = None,
+    models_dirs: Optional[Sequence[str]] = None,
     quiet: bool = False,
 ) -> ThreadingHTTPServer:
     """Build (but do not start) the local AnyNPU web console server."""
-    console = WebConsole(model=model, benchmarks_dir=benchmarks_dir)
+    console = WebConsole(
+        model=model,
+        benchmarks_dir=benchmarks_dir,
+        models_dirs=models_dirs,
+    )
     server = ThreadingHTTPServer((host, int(port)), _WebHandler)
     server.daemon_threads = True
     server.console = console  # type: ignore[attr-defined]

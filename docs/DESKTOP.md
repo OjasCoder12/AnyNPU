@@ -16,8 +16,9 @@ anynpu-desktop --model /path/to/SmolLM-135M --port 8767
 anynpu-desktop --no-window --no-browser   # headless: print URL and serve
 ```
 
-Options: `--host`, `--port`, `--model`, `--benchmarks-dir`, `--no-browser`,
-`--no-window`, `--quiet`, `--version`. If `tkinter` is unavailable the launcher
+Options: `--host`, `--port`, `--model`, `--benchmarks-dir`, `--models-dir`
+(repeatable; also `ANYNPU_MODELS_DIRS`), `--no-browser`, `--no-window`,
+`--quiet`, `--version`. If `tkinter` is unavailable the launcher
 automatically falls back to serving and printing the URL (Ctrl+C stops it).
 
 ## Prebuilt artifacts
@@ -112,6 +113,8 @@ CUDA/Torch accelerator backend, run from a Python environment with
 ## Notes and limits
 
 - The server is loopback-only by default and has no authentication.
-- `--benchmarks-dir` and `--model` work in the packaged app as well.
+- `--benchmarks-dir`, `--model` and `--models-dir` work in the packaged app as
+  well. The console auto-detects local models from `./models`, `~/models`,
+  `~/Models`, `~/.anynpu/models` and the Hugging Face cache on every platform.
 - Live benchmark and generation runs are real local measurements; they are
   not written to the committed benchmark JSON files.

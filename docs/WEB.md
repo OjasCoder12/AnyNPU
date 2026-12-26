@@ -2,8 +2,16 @@
 
 `anynpu web` starts a local, loopback-only web app for the project. It uses
 the Python standard library and the existing AnyNPU modules, with no new
-dependencies, and serves one page with four tabs:
+dependencies, and serves one page with four tabs and auto-detects local model directories:
 
+- **Auto-detected models**: the console scans `./models`, `~/models`,
+  `~/Models`, `~/.anynpu/models`, the Hugging Face hub cache and any
+  `--models-dir` / `ANYNPU_MODELS_DIRS` locations for folders with a
+  `config.json` plus safetensors/PyTorch weights, including Hugging Face cache
+  `snapshots`. Detected models appear in the model pickers for chat, generate
+  and live benchmark, and an empty model field is pre-filled with the configured
+  default model or the first detected model. The scan is shallow and bounded
+  (500 candidates / 50 models) and never uploads anything.
 - **Chat**: multi-turn conversation with a local model directory through the
   AnyNPU Torch or Rust LLM engine. Each conversation keeps its own system
   prompt, backend, max tokens, temperature and repeat penalty; the sidebar
@@ -63,6 +71,7 @@ intend to expose it on your network.
 | `--port` | `8766` | Bind port. `0` picks a free port and prints it. |
 | `--model` | none | Default local model directory pre-filled in the generate tab. |
 | `--benchmarks-dir` | auto-detect | Directory holding benchmark JSON files. |
+| `--models-dir PATH` | auto-detect | Extra directory to scan for local models; repeatable. Also read from `ANYNPU_MODELS_DIRS` (`:`/`;` separated). Defaults: `./models`, `~/models`, `~/Models`, `~/.anynpu/models`, Hugging Face cache. |
 | `--quiet` | off | Suppress per-request log lines. |
 
 ## HTTP API used by the app
@@ -72,6 +81,7 @@ intend to expose it on your network.
 | `GET /` and `/app.css`, `/tokens.css`, `/base.css`, `/app.js` | Console page and assets. |
 | `GET /api/overview` | System and backend snapshot (same data as the system tab). |
 | `GET /api/benchmarks` | Committed benchmark JSON files, or an empty-state note. |
+| `GET /api/models` | Auto-detected local model directories (`models`), scanned roots (`roots`/`searched`) and a missing-models `note`. |
 | `POST /api/chat` | JSON body `{model, messages, system, max_tokens, backend, repeat_penalty, temperature, top_p}`; generates the next assistant reply for a multi-turn chat. |
 | `POST /api/generate` | JSON body `{model, prompt, max_tokens, backend, repeat_penalty}`; generates with the local model directory. |
 | `POST /api/bench` | JSON body `{model, prompt, batch_sizes, max_tokens, runs, warmup, backend, repeat_penalty}`; runs a live benchmark on this machine with the Torch or Rust engine. |
