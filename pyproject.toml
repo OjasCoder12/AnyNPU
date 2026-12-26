@@ -42,6 +42,7 @@ dev = ["pytest>=7.4"]
 
 [project.scripts]
 anynpu = "anynpu.cli:main"
+anynpu-desktop = "anynpu.desktop:main"
 
 [tool.setuptools.packages.find]
 where = ["src"]

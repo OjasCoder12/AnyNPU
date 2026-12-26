@@ -13,6 +13,36 @@ import pytest
 from anynpu.web import create_web_server
 
 
+def _write_tiny_model(tmp_path):
+    pytest.importorskip("torch")
+    transformers = pytest.importorskip("transformers")
+    model_dir = tmp_path / "tiny-hf-llama"
+    model_dir.mkdir()
+    config = transformers.LlamaConfig(
+        vocab_size=256,
+        hidden_size=32,
+        intermediate_size=64,
+        num_hidden_layers=2,
+        num_attention_heads=2,
+        num_key_value_heads=1,
+        max_position_embeddings=64,
+    )
+    torch = pytest.importorskip("torch")
+    torch.manual_seed(0)
+    model = transformers.LlamaForCausalLM(config).eval()
+    model.save_pretrained(model_dir)
+    from tokenizers import Tokenizer, models, pre_tokenizers
+
+    tokenizer = Tokenizer(
+        models.WordLevel(vocab={"[UNK]": 0, "Hello": 1, "world": 2}, unk_token="[UNK]")
+    )
+    tokenizer.pre_tokenizer = pre_tokenizers.Whitespace()
+    transformers.PreTrainedTokenizerFast(
+        tokenizer_object=tokenizer, unk_token="[UNK]"
+    ).save_pretrained(model_dir)
+    return model_dir
+
+
 def _start_server(**kwargs):
     server = create_web_server(port=0, quiet=True, **kwargs)
     thread = threading.Thread(target=server.serve_forever, daemon=True)
@@ -48,6 +78,7 @@ def test_web_console_serves_assets_and_benchmarks():
         assert overview["version"]
         assert "llm" in overview
         assert "torch_backend" in overview
+        assert overview["web"]["max_cached_engines"] == 3
 
         _, benchmark_text = _get(f"{base}/api/benchmarks")
         benchmarks = json.loads(benchmark_text)
@@ -61,31 +92,7 @@ def test_web_console_serves_assets_and_benchmarks():
 
 
 def test_web_console_generate_with_tiny_torch_model(tmp_path):
-    torch = pytest.importorskip("torch")
-    transformers = pytest.importorskip("transformers")
-    model_dir = tmp_path / "tiny-hf-llama"
-    model_dir.mkdir()
-    config = transformers.LlamaConfig(
-        vocab_size=256,
-        hidden_size=32,
-        intermediate_size=64,
-        num_hidden_layers=2,
-        num_attention_heads=2,
-        num_key_value_heads=1,
-        max_position_embeddings=64,
-    )
-    torch.manual_seed(0)
-    model = transformers.LlamaForCausalLM(config).eval()
-    model.save_pretrained(model_dir)
-    from tokenizers import Tokenizer, models, pre_tokenizers
-
-    tokenizer = Tokenizer(
-        models.WordLevel(vocab={"[UNK]": 0, "Hello": 1, "world": 2}, unk_token="[UNK]")
-    )
-    tokenizer.pre_tokenizer = pre_tokenizers.Whitespace()
-    transformers.PreTrainedTokenizerFast(
-        tokenizer_object=tokenizer, unk_token="[UNK]"
-    ).save_pretrained(model_dir)
+    model_dir = _write_tiny_model(tmp_path)
     server, thread, base = _start_server(benchmarks_dir=str(tmp_path))
     try:
         request = urllib.request.Request(
@@ -143,3 +150,79 @@ def test_web_console_reports_missing_benchmarks_and_generate_errors(tmp_path):
         server.server_close()
         server.console.close()
         thread.join(timeout=2)
+
+def test_web_console_live_bench_and_validation(tmp_path):
+    model_dir = _write_tiny_model(tmp_path)
+    server, thread, base = _start_server(benchmarks_dir=str(tmp_path))
+    try:
+        request = urllib.request.Request(
+            f"{base}/api/bench",
+            data=json.dumps(
+                {
+                    "model": str(model_dir),
+                    "prompt": "Hello",
+                    "batch_sizes": "1, 2",
+                    "max_tokens": 2,
+                    "runs": 1,
+                    "warmup": 0,
+                    "backend": "torch",
+                }
+            ).encode("utf-8"),
+            headers={"Content-Type": "application/json"},
+            method="POST",
+        )
+        with urllib.request.urlopen(request) as response:
+            payload = json.loads(response.read().decode("utf-8"))
+        assert payload["backend"] == "torch"
+        assert payload["live"] is True
+        assert [row["batch"] for row in payload["results"]] == [1, 2]
+        assert payload["single"]["batch"] == 1
+        assert payload["max_tokens"] == 2
+        assert payload["runs"] == 1
+
+        bad_batch = urllib.request.Request(
+            f"{base}/api/bench",
+            data=json.dumps(
+                {"model": str(model_dir), "prompt": "Hello", "batch_sizes": "0"}
+            ).encode("utf-8"),
+            headers={"Content-Type": "application/json"},
+            method="POST",
+        )
+        with pytest.raises(urllib.error.HTTPError) as exc:
+            urllib.request.urlopen(bad_batch)
+        assert exc.value.code == 400
+        assert "between 1 and 2048" in json.loads(
+            exc.value.read().decode("utf-8")
+        )["error"]
+
+        missing = urllib.request.Request(
+            f"{base}/api/bench",
+            data=json.dumps(
+                {"model": str(tmp_path / "missing"), "prompt": "Hello"}
+            ).encode("utf-8"),
+            headers={"Content-Type": "application/json"},
+            method="POST",
+        )
+        with pytest.raises(urllib.error.HTTPError) as exc:
+            urllib.request.urlopen(missing)
+        assert exc.value.code == 400
+        assert "not found" in json.loads(
+            exc.value.read().decode("utf-8")
+        )["error"].lower()
+    finally:
+        server.shutdown()
+        server.server_close()
+        server.console.close()
+        thread.join(timeout=2)
+
+
+def test_find_benchmarks_dir_uses_packaged_web_benchmarks(tmp_path, monkeypatch):
+    from anynpu import web as web_module
+
+    package_dir = tmp_path / "anynpu"
+    packaged = package_dir / "web_benchmarks"
+    packaged.mkdir(parents=True)
+    (packaged / "smollm-135m-m1-cpu.json").write_text("{}", encoding="utf-8")
+    monkeypatch.setattr(web_module, "__file__", str(package_dir / "web.py"))
+    monkeypatch.chdir(tmp_path)
+    assert web_module.find_benchmarks_dir() == packaged.resolve()

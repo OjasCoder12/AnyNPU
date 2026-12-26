@@ -6,15 +6,27 @@ dependencies, and serves one page with three tabs:
 
 - **Benchmarks**: reads `benchmarks/smollm-135m-t4-colab.json` and
   `benchmarks/smollm-135m-m1-cpu.json` and renders the measured single-stream
-  comparison, batched aggregate chart/table and CPU comparison. If the files
-  are missing it shows an empty state explaining where to point it.
+  comparison, a batched chart with a metric selector (throughput, GPU
+  utilization, decode latency or GPU memory), a searchable/sortable/paginated
+  results table with CSV and JSON export, the CPU comparison and a **live
+  benchmark** runner that measures a local model on the current machine. If
+  the files are missing it shows an empty state explaining where to point it.
 - **Generate**: sends a prompt to a local model directory through the AnyNPU
-  Torch or Rust LLM engine and shows the generated text, token count and
-  decode timing. Backend `auto` prefers Torch CUDA when available, otherwise
-  Torch when installed and Rust on ARM/hosts with the native runtime.
+  Torch or Rust LLM engine and shows the generated text, token count, decode
+  timing and tokens/s. The model path is a keyboard-accessible combobox with
+  recent model suggestions from this browser, the prompt composer grows as you
+  type, and the send button stays disabled while the prompt is empty. Advanced
+  controls set the backend, max tokens and repeat penalty; completed runs are
+  listed in a local session history with copy/download actions. Backend `auto`
+  prefers Torch CUDA when available, otherwise Torch when installed and Rust on
+  ARM/hosts with the native runtime.
 - **System**: live environment and backend status from the running AnyNPU
-  process (version, Python/platform, Torch backend, Rust LLM features,
-  default model and benchmarks directory).
+  process (version, Python/platform, source mode, Torch backend, Rust LLM
+  features, default model, benchmarks directory and cached engines), the HTTP
+  API reference, and copy/download diagnostics actions.
+
+Session history and recent model directories are stored only in the browser's
+`localStorage`; nothing is uploaded anywhere.
 
 ## Quick start
 
@@ -51,12 +63,24 @@ intend to expose it on your network.
 | `GET /api/overview` | System and backend snapshot (same data as the system tab). |
 | `GET /api/benchmarks` | Committed benchmark JSON files, or an empty-state note. |
 | `POST /api/generate` | JSON body `{model, prompt, max_tokens, backend, repeat_penalty}`; generates with the local model directory. |
+| `POST /api/bench` | JSON body `{model, prompt, batch_sizes, max_tokens, runs, warmup, backend, repeat_penalty}`; runs a live benchmark on this machine with the Torch or Rust engine. |
 
 `POST /api/generate` validates the local model path, caps `max_tokens` at 256
 and `prompt` at 4000 characters, serialises generation through one lock, and
-caches up to three warm engines. Errors are returned as JSON with status 400
-or 500 and shown inline in the generate tab.
+caches up to three warm engines. `POST /api/bench` accepts up to four batch
+sizes between 1 and 2048, `max_tokens` 1–128, `runs` 1–5 and `warmup` 0–3; the
+Rust engine is single-stream so its live rows are reported as batch 1 with a
+note. Errors are returned as JSON with status 400 or 500 and shown inline in
+the active tab.
 
-The generated output is real engine output; the console does not use mocks or
-invented metrics. Benchmark charts only render numbers present in the JSON
-files.
+The generated output and live benchmark numbers are real engine output; the
+console does not use mocks or invented metrics. Benchmark charts only render
+numbers present in the JSON files, and live runs are labelled as separate from
+the committed benchmark files.
+
+## Desktop app
+
+`anynpu-desktop` (and the packaged `.dmg`, `.exe` and Linux tarball) starts the
+same loopback server, opens it in the browser and shows a small control window
+with the URL, an **Open in browser** button, **Copy URL** and **Quit**. See
+[docs/DESKTOP.md](DESKTOP.md) for building and packaging details.

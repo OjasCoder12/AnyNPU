@@ -66,6 +66,9 @@ anynpu serve model=model.npu.onnx --cache --preload
 # Local web console: benchmark dashboard, local LLM generation, backend status
 anynpu web --model /path/to/SmolLM-135M
 
+# Same console as a desktop launcher (opens the browser + control window)
+anynpu-desktop --model /path/to/SmolLM-135M
+
 # Large model on a small-RAM machine: weights stay in disk-backed stages,
 # only the stage being executed is loaded into RAM
 anynpu lowram prepare model.npu.onnx -o model.lowram --stage-mb 64
@@ -192,7 +195,8 @@ All commands accept `--json` where noted and print plain, script-friendly text o
 | `anynpu infer MODEL [INPUTS...] [options]` | Universal inference: ONNX/bundles (NPU driver), Hugging Face pipelines (text/vision/audio), TorchScript, scikit-learn (with `--proba`). |
 | `anynpu prepare MODEL -o OUT.onnx [--format qdq\|dynamic\|none]` | Make a model NPU-ready: fix dynamic shapes (`--batch-size`, `--shape`) and/or QDQ-quantize with `--calibration` or synthetic data. |
 | `anynpu serve [NAME=]MODEL [...] [options]` | Run the persistent local NPU HTTP server with warm sessions, token auth and JSON/NPZ API. |
-| `anynpu web [options]` | Run the local loopback web console: benchmark dashboard, local model generation (Torch/Rust), and system/backend status. See [docs/WEB.md](docs/WEB.md). |
+| `anynpu web [options]` | Run the local loopback web console: benchmark dashboard with searchable/sortable results table and exports, live benchmark runner, local model generation (Torch/Rust) with model suggestions and session history, and system/backend status. See [docs/WEB.md](docs/WEB.md). |
+| `anynpu-desktop [options]` | Start the same local console from a desktop launcher (opens the browser and a small control window), or run the packaged `.dmg` / `.exe` / Linux tarball. See [docs/DESKTOP.md](docs/DESKTOP.md). |
 | `anynpu run MODEL [options]` | Run inference on the best provider with fallback and tuning-cache support. `--low-memory [--stage-mb N] [--memory-budget-mb N] [--max-loaded-stages N]` stages the model on disk and loads only the needed part. |
 | `anynpu lowram prepare MODEL [-o DIR] [--stage-mb N] [--stage-bytes N]` | Split an ONNX model/bundle into disk-backed stage files for low-RAM execution (needs `onnx`). |
 | `anynpu lowram info PLAN [--json]` | Show stages, sizes, inputs/outputs and notes of a low-RAM plan. |
@@ -859,12 +863,17 @@ src/anynpu/
   importer.py   import/convert ONNX, URLs, HF repos/dirs, TorchScript, sklearn
   doctor.py     capability report + text renderer
   cli.py        `anynpu` command line
+  web.py        local loopback web console server
+  desktop.py    desktop launcher for the web console (PyInstaller entry point)
   assets/       bundled tiny_mlp.onnx + tiny_features.onnx demo models
+packaging/        PyInstaller spec + launcher for desktop bundles
+scripts/          smoke test, benchmark, chart and desktop build scripts
 rust/             Rust workspace (12 crates): core contracts, memory, tensor, quant,
                   model, scheduler, LLM engine, bench stats, API, CLI, python C ABI
 tests/            380+ unit/integration tests (server, providers, training, tuning, prepare, universal, native, LLM)
-docs/             provider setup, plugin authoring, server, preparation, training engine,
-                  low-RAM, architecture audit, hardware matrix, LLM runtime, memory, profiling, benchmarking guides
+docs/             provider setup, plugin authoring, server, web console, desktop app,
+                  preparation, training engine, low-RAM, architecture audit, hardware matrix,
+                  LLM runtime, memory, profiling, benchmarking guides
 examples/         runnable inference and training script examples
 ```
 

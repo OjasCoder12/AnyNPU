@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import json
 import platform
+import sys
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -19,7 +20,7 @@ from urllib.parse import urlsplit
 
 from . import __version__
 from .errors import AnyNPUError
-from .llm import RustLlmEngine, llm_info, load_hf_tokenizer
+from .llm import RustLlmEngine, benchmark_generation, llm_info, load_hf_tokenizer
 from .torch_llm import TorchLlmEngine, torch_llm_info
 
 DEFAULT_WEB_HOST = "127.0.0.1"
@@ -46,9 +47,11 @@ def find_benchmarks_dir(explicit: Optional[str] = None) -> Optional[Path]:
     if explicit:
         path = Path(explicit).expanduser()
         return path.resolve() if path.is_dir() else None
+    package_dir = Path(__file__).resolve().parent
     candidates = [
+        package_dir / "web_benchmarks",
         Path.cwd() / "benchmarks",
-        Path(__file__).resolve().parents[2] / "benchmarks",
+        package_dir.parents[1] / "benchmarks",
     ]
     for candidate in candidates:
         if candidate.is_dir() and any(
@@ -73,6 +76,7 @@ class WebConsole:
         self._generate_lock = threading.Lock()
         self._engines: Dict[str, Any] = {}
         self._engine_order: list = []
+        self._frozen = bool(getattr(sys, "frozen", False))
 
     def system_snapshot(self) -> Dict[str, Any]:
         try:
@@ -94,6 +98,11 @@ class WebConsole:
             "benchmarks_dir": str(self.benchmarks_dir)
             if self.benchmarks_dir is not None
             else None,
+            "web": {
+                "frozen": self._frozen,
+                "cached_engines": len(self._engines),
+                "max_cached_engines": MAX_WEB_ENGINES,
+            },
         }
 
     def benchmarks(self) -> Dict[str, Any]:
@@ -160,56 +169,132 @@ class WebConsole:
             "Neither the Rust LLM runtime nor the PyTorch LLM backend is available."
         )
 
-    def generate(self, payload: Any) -> Dict[str, Any]:
-        if not isinstance(payload, dict):
-            raise ValueError("Request body must be a JSON object.")
+    def _model_path(self, payload: Dict[str, Any]) -> Path:
         raw_model = payload.get("model") or self.model
         if not raw_model:
             raise ValueError("Enter a local model directory path.")
         model_path = Path(str(raw_model)).expanduser()
         if not model_path.is_dir():
             raise ValueError(f"Model directory not found: {model_path}")
-        model_path = model_path.resolve()
+        return model_path.resolve()
+
+    def _prompt_field(self, payload: Dict[str, Any], limit: int) -> str:
         prompt = str(payload.get("prompt") or "").strip()
         if not prompt:
             raise ValueError("Enter a prompt.")
-        if len(prompt) > 4000:
-            raise ValueError("Prompt must be at most 4000 characters.")
+        if len(prompt) > limit:
+            raise ValueError(f"Prompt must be at most {limit} characters.")
+        return prompt
+
+    def _int_field(
+        self,
+        payload: Dict[str, Any],
+        key: str,
+        default: int,
+        minimum: int,
+        maximum: int,
+    ) -> int:
+        raw = payload.get(key, default)
+        if isinstance(raw, bool):
+            raise ValueError(f"{key} must be an integer.")
         try:
-            max_tokens = int(payload.get("max_tokens", 32))
+            value = int(raw)
         except (TypeError, ValueError) as exc:
-            raise ValueError("max_tokens must be an integer.") from exc
-        if max_tokens < 1 or max_tokens > 256:
-            raise ValueError("max_tokens must be between 1 and 256.")
+            raise ValueError(f"{key} must be an integer.") from exc
+        if value < minimum or value > maximum:
+            raise ValueError(f"{key} must be between {minimum} and {maximum}.")
+        return value
+
+    def _backend_field(self, payload: Dict[str, Any]) -> str:
         backend = str(payload.get("backend") or "auto").strip().lower()
         if backend not in ("auto", "torch", "rust"):
             raise ValueError("backend must be auto, torch or rust.")
+        return backend
+
+    def _penalty_field(self, payload: Dict[str, Any]) -> Optional[float]:
         raw_penalty = payload.get("repeat_penalty")
-        penalty: Optional[float] = None
-        if raw_penalty is not None:
+        if raw_penalty is None:
+            return None
+        try:
+            penalty = float(raw_penalty)
+        except (TypeError, ValueError) as exc:
+            raise ValueError("repeat_penalty must be a number.") from exc
+        if not 0.5 <= penalty <= 3.0:
+            raise ValueError("repeat_penalty must be between 0.5 and 3.0.")
+        return penalty
+
+    def _batch_sizes_field(self, payload: Dict[str, Any]) -> list:
+        raw = payload.get("batch_sizes", "1")
+        if isinstance(raw, str):
+            parts: list = [
+                part.strip()
+                for part in raw.replace("x", ",").split(",")
+                if part.strip()
+            ]
+        elif isinstance(raw, (list, tuple)):
+            parts = list(raw)
+        else:
+            raise ValueError("batch_sizes must be a comma-separated string or a list.")
+        sizes: list = []
+        for part in parts:
+            if isinstance(part, bool):
+                raise ValueError("Batch sizes must be integers.")
             try:
-                penalty = float(raw_penalty)
+                value = int(part)
             except (TypeError, ValueError) as exc:
-                raise ValueError("repeat_penalty must be a number.") from exc
-            if not 0.5 <= penalty <= 3.0:
-                raise ValueError("repeat_penalty must be between 0.5 and 3.0.")
+                raise ValueError(f"Invalid batch size: {part}") from exc
+            if value < 1 or value > 2048:
+                raise ValueError("Batch sizes must be between 1 and 2048.")
+            if value not in sizes:
+                sizes.append(value)
+        if not sizes:
+            raise ValueError("Enter at least one batch size.")
+        if len(sizes) > 4:
+            raise ValueError("Use at most 4 batch sizes per live run.")
+        return sizes
+
+    def _get_torch_engine(self, model_path: Path, penalty: float) -> Any:
+        key = f"torch:{model_path}:{penalty}"
+        engine = self._engines.get(key)
+        if engine is None:
+            engine = TorchLlmEngine(
+                model_path,
+                device="auto",
+                dtype="auto",
+                attn_implementation="auto",
+                local_files_only=True,
+                compile=None,
+            )
+            self._store_engine(key, engine)
+        return engine
+
+    def _get_rust_engine(self, model_path: Path, penalty: float) -> Any:
+        key = f"rust:{model_path}:{penalty}"
+        engine = self._engines.get(key)
+        if engine is None:
+            engine = RustLlmEngine(
+                model_path,
+                quantize_q4=True,
+                threads=0,
+                repeat_penalty=penalty,
+            )
+            self._store_engine(key, engine)
+        return engine
+
+    def generate(self, payload: Any) -> Dict[str, Any]:
+        if not isinstance(payload, dict):
+            raise ValueError("Request body must be a JSON object.")
+        model_path = self._model_path(payload)
+        prompt = self._prompt_field(payload, 4000)
+        max_tokens = self._int_field(payload, "max_tokens", 32, 1, 256)
+        backend = self._backend_field(payload)
+        penalty = self._penalty_field(payload)
         with self._generate_lock:
             resolved = self._resolve_backend(backend)
             if penalty is None:
                 penalty = 1.1 if resolved == "rust" else 1.0
-            key = f"{resolved}:{model_path}:{penalty}"
             if resolved == "torch":
-                engine = self._engines.get(key)
-                if engine is None:
-                    engine = TorchLlmEngine(
-                        model_path,
-                        device="auto",
-                        dtype="auto",
-                        attn_implementation="auto",
-                        local_files_only=True,
-                        compile=None,
-                    )
-                    self._store_engine(key, engine)
+                engine = self._get_torch_engine(model_path, penalty)
                 tokens = engine.encode_prompt(prompt)
                 output = engine.generate_tokens(
                     tokens,
@@ -224,15 +309,7 @@ class WebConsole:
                 result["backend"] = "torch"
                 result["engine"] = engine.stats()
                 return result
-            engine = self._engines.get(key)
-            if engine is None:
-                engine = RustLlmEngine(
-                    model_path,
-                    quantize_q4=True,
-                    threads=0,
-                    repeat_penalty=penalty,
-                )
-                self._store_engine(key, engine)
+            engine = self._get_rust_engine(model_path, penalty)
             tokenizer = load_hf_tokenizer(model_path)
             output = engine.generate(
                 prompt,
@@ -244,6 +321,110 @@ class WebConsole:
             )
             result = dict(output)
             result["backend"] = "rust"
+            return result
+
+    def benchmark(self, payload: Any) -> Dict[str, Any]:
+        if not isinstance(payload, dict):
+            raise ValueError("Request body must be a JSON object.")
+        model_path = self._model_path(payload)
+        prompt = self._prompt_field(payload, 2000)
+        max_tokens = self._int_field(payload, "max_tokens", 16, 1, 128)
+        runs = self._int_field(payload, "runs", 2, 1, 5)
+        warmup = self._int_field(payload, "warmup", 1, 0, 3)
+        batches = self._batch_sizes_field(payload)
+        backend = self._backend_field(payload)
+        penalty = self._penalty_field(payload)
+        with self._generate_lock:
+            resolved = self._resolve_backend(backend)
+            if penalty is None:
+                penalty = 1.1 if resolved == "rust" else 1.0
+            if resolved == "torch":
+                engine = self._get_torch_engine(model_path, penalty)
+                tokens = engine.encode_prompt(prompt)
+                report = engine.benchmark_batches(
+                    tokens,
+                    batches,
+                    max_tokens,
+                    runs=runs,
+                    warmup=warmup,
+                    sample_gpu=True,
+                )
+                result = dict(report)
+                result.update(
+                    {
+                        "backend": "torch",
+                        "live": True,
+                        "prompt_tokens": len(tokens),
+                        "max_tokens": max_tokens,
+                        "runs": runs,
+                        "warmup": warmup,
+                        "batch_sizes": batches,
+                        "engine": engine.stats(),
+                    }
+                )
+                return result
+            engine = self._get_rust_engine(model_path, penalty)
+            tokenizer = load_hf_tokenizer(model_path)
+            tokens: list = []
+            if tokenizer is not None:
+                encoded = tokenizer.encode(prompt, add_special_tokens=False)
+                if hasattr(encoded, "tolist"):
+                    encoded = encoded.tolist()
+                if encoded and isinstance(encoded[0], list):
+                    encoded = encoded[0]
+                tokens = [int(token) for token in encoded]
+            if not tokens:
+                tokens = list(prompt.encode("utf-8"))
+            if not tokens:
+                raise ValueError("Prompt produced no tokens.")
+            report = benchmark_generation(
+                engine,
+                tokens,
+                max_tokens,
+                runs=runs,
+                warmup=warmup,
+                temperature=0.0,
+                seed=0,
+            )
+            sampled = report.get("results", [])
+            best_tokens_s = max(
+                (float(row.get("tokens_per_s") or 0.0) for row in sampled),
+                default=0.0,
+            )
+            row = {
+                "batch": 1,
+                "median_tokens_per_s": round(
+                    float(report.get("median_tokens_per_s") or 0.0), 2
+                ),
+                "best_tokens_per_s": round(best_tokens_s, 2),
+                "median_decode_ms": round(
+                    float(report.get("median_decode_ms") or 0.0), 3
+                ),
+                "gpu_utilization_avg_pct": None,
+                "gpu_utilization_max_pct": None,
+                "gpu_memory_max_mib": None,
+                "mode": "rust-generate",
+            }
+            result = {
+                "backend": "rust",
+                "live": True,
+                "mode": "rust-generate",
+                "results": [row],
+                "best": row,
+                "single": row,
+                "prompt_tokens": len(tokens),
+                "max_tokens": max_tokens,
+                "runs": runs,
+                "warmup": warmup,
+                "batch_sizes": batches,
+                "requested_batch_sizes": batches,
+                "engine": engine.stats(),
+            }
+            if batches != [1]:
+                result["note"] = (
+                    "The Rust LLM engine runs one stream at a time; batch sizes "
+                    "other than 1 were measured as batch 1."
+                )
             return result
 
     def close(self) -> None:
@@ -337,11 +518,14 @@ class _WebHandler(BaseHTTPRequestHandler):
     def do_POST(self) -> None:  # noqa: N802 - http.server API
         parsed = urlsplit(self.path)
         try:
-            if parsed.path != "/api/generate":
+            if parsed.path not in ("/api/generate", "/api/bench"):
                 self._send_json(404, {"error": "Not found"})
                 return
             payload = self._read_json()
-            result = self.console.generate(payload)
+            if parsed.path == "/api/generate":
+                result = self.console.generate(payload)
+            else:
+                result = self.console.benchmark(payload)
             self._send_json(200, result)
         except ValueError as exc:
             self._send_json(400, {"error": str(exc)})

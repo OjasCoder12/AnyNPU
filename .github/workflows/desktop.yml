@@ -1,0 +1,53 @@
+name: Desktop
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  desktop:
+    name: Desktop artifact (${{ matrix.label }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: macos-latest
+            label: macOS
+            artifact: anynpu-desktop-macos
+            path: dist/*.dmg
+          - os: windows-latest
+            label: Windows
+            artifact: anynpu-desktop-windows
+            path: dist/*.exe
+          - os: ubuntu-latest
+            label: Linux
+            artifact: anynpu-desktop-linux
+            path: dist/*.tar.gz
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+      - name: Install desktop build dependencies
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install pyinstaller numpy
+      - name: Build native Rust library
+        working-directory: rust
+        run: cargo build --release -p anynpu-python
+      - name: Build desktop artifact
+        run: python scripts/build_desktop.py
+      - name: Upload desktop artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.artifact }}
+          path: |
+            ${{ matrix.path }}
+            dist/SHA256SUMS-*.txt
+          if-no-files-found: error

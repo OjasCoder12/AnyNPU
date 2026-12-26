@@ -11,9 +11,14 @@
   <link rel="stylesheet" href="/app.css">
 </head>
 <body>
+  <a class="skip-link" href="#main">skip to content</a>
   <header class="topbar">
     <div class="topbar-inner">
       <a class="brand" href="#benchmarks" aria-label="anynpu console, benchmarks">anynpu <span class="brand-sub">console</span></a>
+      <span class="live-badge" id="server-badge" role="status">
+        <span class="live-dot" aria-hidden="true"></span>
+        <span id="server-badge-text">connecting…</span>
+      </span>
       <nav class="tabs" role="tablist" aria-label="console sections">
         <button class="tab" id="tab-benchmarks" type="button" role="tab" aria-selected="true" aria-controls="panel-benchmarks" data-view="benchmarks">benchmarks</button>
         <button class="tab" id="tab-generate" type="button" role="tab" aria-selected="false" aria-controls="panel-generate" data-view="generate" tabindex="-1">generate</button>
@@ -22,7 +27,7 @@
     </div>
   </header>
 
-  <main class="shell">
+  <main class="shell" id="main">
     <noscript>
       <p class="state">This console reads live data from the local AnyNPU server. Enable JavaScript and reload, or read the JSON files in benchmarks directly.</p>
     </noscript>
@@ -30,7 +35,7 @@
     <section class="view" id="panel-benchmarks" role="tabpanel" aria-labelledby="tab-benchmarks" tabindex="-1">
       <div class="view-head">
         <h1>measured on a Tesla T4</h1>
-        <p class="lead">AnyNPU Torch is faster than Ollama single-stream on the same T4, and scales past 19,000 tokens per second batched.</p>
+        <p class="lead" id="benchmarks-lead">AnyNPU Torch is faster than Ollama single-stream on the same T4, and scales past 19,000 tokens per second batched.</p>
         <p class="source" id="benchmarks-source">source: benchmarks/smollm-135m-t4-colab.json</p>
       </div>
       <div id="benchmarks-body" class="stack" aria-live="polite">
@@ -41,15 +46,23 @@
     <section class="view" id="panel-generate" role="tabpanel" aria-labelledby="tab-generate" tabindex="-1" hidden>
       <div class="view-head">
         <h1>run a local model</h1>
-        <p class="lead">Send a prompt to a local model directory through the AnyNPU Torch or Rust engine.</p>
+        <p class="lead">Pick a local model directory, write a prompt, and send it to the AnyNPU Torch or Rust engine. Everything runs on this machine.</p>
       </div>
       <div class="layout-split">
         <form class="well form" id="generate-form" novalidate>
           <div class="field">
-            <label for="model">model directory</label>
-            <input id="model" name="model" type="text" placeholder="/path/to/SmolLM-135M" autocomplete="off" spellcheck="false" required>
+            <label for="model" id="model-label">model directory</label>
+            <div class="combobox" id="model-combobox">
+              <input id="model" name="model" type="text" role="combobox" aria-expanded="false" aria-controls="model-listbox" aria-autocomplete="list" aria-labelledby="model-label" placeholder="/path/to/SmolLM-135M" autocomplete="off" spellcheck="false" required>
+              <button class="combobox-toggle" id="model-toggle" type="button" aria-label="show recent model directories" aria-expanded="false" aria-controls="model-listbox" tabindex="-1">
+                <svg width="14" height="14" viewBox="0 0 14 14" aria-hidden="true" focusable="false"><path d="M3 5.5 7 9.5l4-4" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/></svg>
+              </button>
+              <ul class="listbox" id="model-listbox" role="listbox" aria-labelledby="model-label" hidden></ul>
+            </div>
+            <p class="hint" id="model-hint">Recent model directories are remembered in this browser. A local Hugging Face model folder is required.</p>
           </div>
-          <div class="form-row">
+
+          <div class="form-row form-row--settings">
             <div class="field">
               <label for="backend">backend</label>
               <select id="backend" name="backend">
@@ -62,18 +75,34 @@
               <label for="max-tokens">max tokens</label>
               <input id="max-tokens" name="max_tokens" type="number" min="1" max="256" step="1" inputmode="numeric" value="32" required>
             </div>
+            <div class="field">
+              <label for="repeat-penalty">repeat penalty</label>
+              <input id="repeat-penalty" name="repeat_penalty" type="number" min="0.5" max="3" step="0.05" value="1.0" required>
+            </div>
           </div>
-          <div class="field">
+
+          <div class="composer">
             <label for="prompt">prompt</label>
-            <textarea id="prompt" name="prompt" rows="4" spellcheck="false" required>Hello</textarea>
-          </div>
-          <div class="form-actions">
-            <button class="btn btn--primary" id="generate-button" type="submit">generate</button>
-            <span class="readout" id="generate-status" role="status"></span>
+            <textarea id="prompt" name="prompt" rows="4" maxlength="4000" placeholder="Write a prompt for the local model…" spellcheck="false" required></textarea>
+            <div class="composer-bar">
+              <span class="readout" id="prompt-count">0 / 4000</span>
+              <span class="readout" id="generate-status" role="status"></span>
+              <button class="btn btn--primary" id="generate-button" type="submit" disabled>generate</button>
+            </div>
           </div>
         </form>
-        <div class="well output-well" id="generate-output" aria-live="polite">
-          <p class="state">No response yet. Enter a local model directory and a prompt, then generate.</p>
+
+        <div class="stack">
+          <div class="well output-well" id="generate-output" aria-live="polite" aria-label="generation output">
+            <p class="state">No response yet. Enter a local model directory and a prompt, then generate.</p>
+          </div>
+          <section class="well" id="history-panel" aria-labelledby="history-title">
+            <div class="well-head">
+              <h2 id="history-title">session history</h2>
+              <button class="btn btn--secondary btn--small" id="history-clear" type="button">clear</button>
+            </div>
+            <div id="history-list" aria-live="polite"></div>
+          </section>
         </div>
       </div>
     </section>
@@ -83,12 +112,13 @@
         <h1>system and backends</h1>
         <p class="lead">Live status reported by the local AnyNPU process.</p>
       </div>
-      <div class="well" id="system-body" aria-live="polite">
+      <div id="system-body" class="stack" aria-live="polite">
         <p class="state">loading system status…</p>
       </div>
     </section>
   </main>
 
+  <datalist id="recent-models"></datalist>
   <script src="/app.js" defer></script>
 </body>
 </html>
