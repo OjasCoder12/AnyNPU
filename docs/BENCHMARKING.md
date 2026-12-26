@@ -95,27 +95,25 @@ statistics layer; LLM CPU improvements are measured separately below.
 
 The PyTorch accelerator backend (`anynpu.torch_llm.TorchLlmEngine`, selected by
 `anynpu llm bench --backend torch`, auto-selected on CUDA) was benchmarked on a
-Colab Tesla T4 16 GB against Ollama `smollm:135m` on the same GPU. AnyNPU
-ran fp16 with SDPA attention, batch sweeps and decode-only timing; Ollama ran
-with its default runtime and only `num_predict=32` set:
+Colab Tesla T4 16 GB against Ollama `smollm:135m` on the same GPU. AnyNPU ran
+single-stream on a Triton int8-weight CUDA-graph decoder and batched sweep on
+fp16 SDPA with decode-only timing; Ollama ran with its default runtime and only
+`num_predict=32` set:
 
 | Runtime | Config | Median tok/s | Best tok/s | GPU util |
 |---|---|---|---|---|
-| AnyNPU Torch | batch 1536, 32 tokens, fp16 | **21,548.32** | **21,597.28** | 99.8% avg / 100% max |
-| AnyNPU Torch | batch 1024, 32 tokens | 19,614.47 | 20,113.63 | 86.8% avg / 100% max |
-| AnyNPU Torch | batch 1 (single stream), compiled static KV-cache | 118.91 | 122.22 | 42.2% avg / 43% max |
-| AnyNPU Torch | batch 1 earlier same-commit verification | 151.67 | 165.14 | 52.5% avg / 60% max |
-| Ollama `smollm:135m` | single-stream, default runtime | 515.83 | 544.02 | — |
+| AnyNPU Torch | batch 1 (single stream), Triton int8 CUDA graph | **708.84** | **717.14** | 100% avg / 100% max |
+| AnyNPU Torch | batch 1, 5-run same-session verification | 709.15 | 713.68 | 99% avg / 99% max |
+| AnyNPU Torch | batch 1024, 32 tokens, fp16 | **19,519.67** | **19,527.49** | 99.9% avg / 100% max |
+| AnyNPU Torch | batch 1536, 32 tokens, fp16 | 19,425.83 | 19,495.58 | 99.8% avg / 100% max |
+| Ollama `smollm:135m` | single-stream, default runtime | 521.82 | 528.93 | — |
 
-The 21.5k figure is **batched aggregate** decode throughput, not single-stream
-latency. Single-stream AnyNPU Torch now uses compiled static KV-cache
-generation (`torch.compile` CUDA graphs, default on CUDA) and rose from
-33.32 tok/s to 118.91 tok/s median (151.67 earlier verification), but Ollama is
-still faster on one stream (515.83 vs 118.91 tok/s, 4.34×) mainly because it
-runs Q4_0 weights with fused llama.cpp CUDA kernels while AnyNPU runs fp16.
-Repeated batched AnyNPU T4 runs measured 18.6k–21.8k tok/s at batch
-1024–1536. Raw data, full configuration, charts and reproduction are in
-[`benchmarks/README.md`](../benchmarks/README.md),
+AnyNPU is **1.36× faster than Ollama single-stream** (708.84 vs 521.82 tok/s)
+using int8 group-64 weight-only quantization (higher precision than Ollama's
+Q4_0). The 19.5k figure is **batched aggregate** decode throughput at batch
+1024, not single-stream latency; earlier same-day runs of the unchanged fp16
+batched path reached 21.5k tok/s. Raw data, full configuration, charts and
+reproduction are in [`benchmarks/README.md`](../benchmarks/README.md),
 [`benchmarks/smollm-135m-t4-colab.json`](../benchmarks/smollm-135m-t4-colab.json),
 and [`docs/COLAB_T4.md`](COLAB_T4.md).
 

@@ -1979,8 +1979,9 @@ def build_parser() -> argparse.ArgumentParser:
             "--compile",
             action=argparse.BooleanOptionalAction,
             default=None,
-            help="Torch backend: compiled static KV-cache decode on CUDA (CUDA graphs; "
-            "~5x faster single-stream generation, first call compiles). Default: on for CUDA.",
+            help="Torch backend: fast compiled decode on CUDA (Triton int8 CUDA-graph "
+            "single-stream decoder for compatible Llama models, with compiled static "
+            "KV-cache fallback; first call builds/captures). Default: on for CUDA.",
         )
         lp.add_argument("--json", action="store_true", help="Emit machine-readable JSON.")
 

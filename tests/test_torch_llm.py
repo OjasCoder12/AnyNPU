@@ -54,6 +54,8 @@ def test_torch_llm_engine_generates_and_benchmarks_on_cpu(tmp_path):
         assert stats["backend"] == "torch"
         assert stats["device_type"] == "cpu"
         assert stats["parameter_dtype"] == "float32"
+        assert stats["decode_mode"] == "eager-manual"
+        assert "quantization" not in stats
         first = engine.generate_tokens([1, 2, 3], 3, temperature=0.0)
         assert len(first["tokens"]) == 3
         assert first["generated_tokens"] == 3

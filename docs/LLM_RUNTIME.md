@@ -268,23 +268,23 @@ runs batched decode with CUDA events / GPU utilization sampling and reports
 decode-only throughput. It does not change the honest Rust feature status
 (`gpu_offload_and_hybrid_execution: not_implemented` for the Rust engine).
 
-Measured on a Google Colab Tesla T4 16 GB (SmolLM-135M, fp16, SDPA attention,
-prompt `Hello`, `max_new_tokens=32`, decode-only tokens/s):
+Measured on a Google Colab Tesla T4 16 GB (SmolLM-135M, prompt `Hello`,
+`max_new_tokens=32`, decode-only tokens/s):
 
 | Backend / setting | Median tok/s | Best tok/s | Notes |
 |---|---|---|---|
-| AnyNPU Torch, batch 1536, 32 tokens | **21,548.32** | **21,597.28** | 99.8% avg / 100% max GPU utilization, 2,973 MiB VRAM |
-| AnyNPU Torch, batch 1024, 32 tokens | 19,614.47 | 20,113.63 | 86.8% avg / 100% max GPU util; verification run: 20,917.87 tok/s |
-| AnyNPU Torch, batch 1024, 64 tokens | 18,589.17 | 19,077.33 | verification run, 94.7–100% GPU util |
-| AnyNPU Torch, batch 1 (single stream) | 118.91 | 122.22 | compiled static KV-cache generate (`torch.compile` CUDA graphs, default on CUDA); 151.67 / 165.14 tok/s earlier same-commit verification |
-| Ollama `smollm:135m` on same T4 | 515.83 | 544.02 | 30 cycles, default runtime, `num_predict=32` |
+| AnyNPU Torch, batch 1 (single stream) | **708.84** | **717.14** | Triton int8 CUDA-graph decoder (group-64 weight-only), 100% GPU util; 5-run verification 709.15 / 713.68 |
+| AnyNPU Torch, batch 1024, 32 tokens | **19,519.67** | **19,527.49** | fp16 batched path, 99.9% avg / 100% max GPU utilization, 3,255 MiB VRAM |
+| AnyNPU Torch, batch 1536, 32 tokens | 19,425.83 | 19,495.58 | fp16 batched path, 99.8–100% GPU util; earlier same-day runs reached 21.5k tok/s |
+| Ollama `smollm:135m` on same T4 | 521.82 | 528.93 | 30 cycles, default runtime, `num_predict=32`, all cycles 32 tokens |
 
-**Honest comparison:** AnyNPU Torch reaches ~21.5k tokens/s as *batched
-aggregate* throughput; it is not single-stream latency. Single-stream improved
-from 33.32 tok/s to 118.91 tok/s (151.67 earlier verification) with the
-compiled static KV-cache path, but Ollama remains faster on one stream
-(515.83 vs 118.91 tok/s, 4.34×) mainly because it runs Q4_0 weights (~86 MiB)
-with fused llama.cpp CUDA kernels while AnyNPU runs fp16 (~270 MB). Reproduce with
+**Honest comparison:** AnyNPU Torch is **1.36× faster than Ollama
+single-stream** (708.84 vs 521.82 tok/s) using int8 weight-only quantization,
+which is higher precision than Ollama's Q4_0; batched aggregate reaches
+19,519.67 tok/s at batch 1024 (37.41× Ollama single-stream). The single-stream
+Triton path is greedy and limited to 256 cache positions; other sampling
+settings or longer sequences fall back to the fp16 static-cache/manual path,
+and batch > 1 stays fp16. Reproduce with
 `PYTHONPATH=src python -m anynpu llm bench /content/SmolLM-135M --backend torch --device cuda --prompt Hello --batch-sizes 1,8,32,64,128,256,512,1024,1536 --max-tokens 32 --runs 2 --warmup 2 --json`.
 See [docs/COLAB_T4.md](COLAB_T4.md) and
 [benchmarks/README.md](../benchmarks/README.md) for the full method, Ollama
@@ -294,7 +294,8 @@ comparison, raw data and charts.
 
 | Feature | Status | Evidence |
 |---|---|---|
-| PyTorch accelerator backend (`anynpu.torch_llm`, CUDA/MPS/CPU) | `IMPLEMENTED AND VERIFIED` on Tesla T4 CUDA and CPU | Real SmolLM-135M T4 run: 21,548 tok/s aggregate at batch 1536, 99.8–100% GPU utilization; compiled static KV-cache single-stream 118.9–151.7 tok/s; CLI/tests cover CPU path |
+| PyTorch accelerator backend (`anynpu.torch_llm`, CUDA/MPS/CPU) | `IMPLEMENTED AND VERIFIED` on Tesla T4 CUDA and CPU | Real SmolLM-135M T4 run: 708.84 tok/s single-stream (Triton int8 CUDA graph) and 19,519.67 tok/s aggregate at batch 1024 (fp16); CLI/tests cover CPU path |
+| Triton int8 single-stream CUDA-graph decoder (`anynpu.torch_llm_triton`) | `IMPLEMENTED AND VERIFIED` on Tesla T4 CUDA | Greedy SmolLM-135M batch 1 708.84 tok/s vs Ollama 521.82; tokens match PyTorch int8 reference; fallback on unsupported configs |
 | Transformer architecture detection (`llama`/`mistral`/`qwen2`/`smollm`) | `IMPLEMENTED AND VERIFIED` | `cargo test --workspace`; real SmolLM-135M config |
 | SafeTensors F32/F16/BF16 loading, SHA-256 manifest | `IMPLEMENTED AND VERIFIED` | Rust unit tests, SmolLM-135M load |
 | Llama-style prefill/decode (RMSNorm, RoPE, GQA, SwiGLU, causal mask) | `IMPLEMENTED AND VERIFIED` | Incremental decode equals full forward test; SmolLM-135M CPU generation on Apple M1 |

@@ -10,23 +10,24 @@ This page gives copy-paste Colab cells for a Tesla T4 16 GB runtime.
   defaults to `--backend auto`, which chooses Torch CUDA when a GPU is
   available, Rust on ARM CPUs, and Torch on other CPUs.
 
-On a Colab Tesla T4, the Torch backend measured **21,548.32 tok/s median
-aggregate decode throughput at batch 1536 and 32 generated tokens, 99.8%
-average / 100% max GPU utilization** (verification runs: 20,917.87 tok/s at
-batch 1024, 18,589.17 tok/s at batch 1024 with 64 tokens, and 21,187.7 tok/s
-at batch 1536). Ollama on the same T4 measured **515.83 tok/s median
-single-stream** / 544.02 best over 30 cycles. See
+On a Colab Tesla T4, the Torch backend measured **19,519.67 tok/s median
+aggregate decode throughput at batch 1024 and 32 generated tokens, 99.9%
+average / 100% max GPU utilization** (batch 1536: 19,425.83; earlier same-day
+runs of the unchanged fp16 batched path reached 21.5k tok/s). Ollama on the
+same T4 measured **521.82 tok/s median single-stream** / 528.93 best over 30
+cycles.
+
+The 19.5k figure is batched aggregate throughput, not single-user latency.
+Single-stream (batch 1) on CUDA uses the new Triton int8-weight CUDA-graph
+decoder (greedy, int8 group-64 weight-only quantization, fused RMSNorm/RoPE/
+attention/GEMV kernels) and measured **708.84 tok/s median / 717.14 best**
+(709.15 / 713.68 in a same-session 5-run verification) versus Ollama
+**521.82 tok/s** — AnyNPU is **1.36× faster single-stream** while using 8-bit
+weights versus Ollama's Q4_0 (4-bit). Batched decode (batch > 1) remains fp16;
+batches, long sequences (>256 positions), temperature sampling or repeat
+penalty fall back to the fp16 static-cache/manual path. See
 [`benchmarks/README.md`](../benchmarks/README.md) and
 [`benchmarks/smollm-135m-t4-colab.json`](../benchmarks/smollm-135m-t4-colab.json).
-
-The 21.5k figure is batched aggregate throughput, not single-user latency:
-single-stream (batch 1) now uses compiled static KV-cache generation
-(`torch.compile` CUDA graphs, enabled by default on CUDA; `--no-compile`
-disables it) and measured 118.91 tok/s median / 122.22 best in the sweep
-(151.67 median / 165.14 best in an earlier same-commit verification), up from
-33.32 tok/s for the old eager Python decode loop. Ollama is still faster
-single-stream (515.83 vs 118.91 tok/s, 4.34×) mainly because it runs Q4_0
-weights with fused llama.cpp CUDA kernels while AnyNPU runs fp16.
 
 ## 1. Check the runtime and GPU
 
@@ -60,13 +61,14 @@ snapshot_download("HuggingFaceTB/SmolLM-135M", local_dir="/content/SmolLM-135M")
 PY
 ```
 
-## 4. AnyNPU 21k+ benchmark on the T4
+## 4. AnyNPU 19k+ benchmark on the T4
 
 The command below runs the Torch accelerator backend and sweeps batch sizes;
-batch 1 uses compiled static-cache generation (single-stream) and batch
-1024/1536 show saturated aggregate throughput. On CUDA, `--compile` defaults
-to on; the first compiled call takes about 60 s on the Colab 2-vCPU runtime
-(not counted in timed decode). Use `--no-compile` to disable it:
+batch 1 uses the Triton int8 CUDA-graph decoder (single-stream, ~709 tok/s)
+and batch 1024/1536 show saturated fp16 aggregate throughput. On CUDA,
+`--compile` defaults to on; graph capture/Triton warmup and static-cache
+compilation are excluded from timed decode. Use `--no-compile` to disable the
+compiled fast paths:
 
 ```python
 !cd /content/AnyNPU && PYTHONPATH=src python -m anynpu llm bench /content/SmolLM-135M \
@@ -132,15 +134,16 @@ runtime settings):
 - AnyNPU's Rust `anynpu-llm` engine remains CPU-only (`gpu_offload_and_hybrid_execution:
   not_implemented`); the GPU execution comes from the separate PyTorch backend
   (`anynpu.torch_llm`).
-- The 21.5k number is aggregate tokens/s across 1,024–1,536 concurrent
+- The 19.5k number is aggregate tokens/s across 1,024–1,536 concurrent
   sequences in decode-only timing, not a single-stream latency claim.
-- On a single stream, Ollama is still faster than AnyNPU Torch (515.83 vs
-  118.91 tok/s here; 151.67 tok/s in an earlier same-commit run). The gap is
-  weight precision and fused kernels (Ollama Q4_0 ~86 MiB vs AnyNPU fp16
-  ~270 MB), not the Python decode loop: compiled static KV-cache generation
-  replaced the host-bound manual loop and raised single-stream throughput
-  about 3.6–4.6× over the previous 33.32 tok/s.
-- Ollama sometimes stops early at EOS (`eval_count` 11–17 instead of 32);
-  its tokens/s is still computed from `eval_count / eval_duration`.
-- Colab T4 clocks/load vary; repeated batched AnyNPU runs measured
-  18.6k–21.8k tok/s at batch 1024–1536.
+- Single-stream AnyNPU Torch is now faster than Ollama (708.84 vs 521.82
+  tok/s, 1.36×) using the Triton int8 CUDA-graph decoder; int8 weights are
+  higher precision than Ollama's Q4_0. Single-stream is greedy only and limited
+  to 256 cache positions; other sampling settings or longer sequences fall
+  back to the fp16 static-cache path. Triton compile/graph capture/warmup are
+  excluded from timed decode.
+- The batched path (batch > 1) remains fp16 SDPA; compared with Ollama's
+  default single stream at batch 1024–1536.
+- T4 clocks/load vary; this sweep measured 19.4k–19.5k tok/s at batch
+  1024–1536 while earlier same-day runs of the unchanged fp16 batched path
+  reached 21.5k tok/s.

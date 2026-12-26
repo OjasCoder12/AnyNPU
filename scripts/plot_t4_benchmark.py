@@ -63,7 +63,7 @@ def plot_scaling(data: dict, output: Path) -> None:
     style_axis(
         ax,
         "Colab Tesla T4: AnyNPU Torch accelerator backend batch scaling",
-        "SmolLM-135M fp16, decode-only, max_tokens=32; batch 1 compiled static KV-cache, batch >1 batched decode; dashed = Ollama single-stream",
+        "SmolLM-135M, decode-only, max_tokens=32; batch 1 Triton int8 CUDA graph, batch >1 fp16 batched decode; dashed = Ollama single-stream",
     )
     ax.plot(
         batches,
@@ -166,13 +166,12 @@ def plot_comparison(data: dict, output: Path) -> None:
     single = anynpu["single"]["median_tokens_per_s"]
     ollama = data["ollama"]["summary"]["median_tokens_per_s"]
     ratio = data["comparison"]["aggregate_peak_ratio_anynpu_over_ollama"]
-    single_ratio = data["comparison"]["single_stream_ratio_ollama_over_anynpu"]
 
     fig, (ax1, ax2) = plt.subplots(1, 2, figsize=(11.5, 4.8), dpi=160)
     style_axis(
         ax1,
         "Batched / aggregate throughput",
-        f"Peak AnyNPU (batch {best_batch}, 32 tokens) vs Ollama single-stream",
+        f"Peak AnyNPU (batch {best_batch}, 32 tokens, fp16) vs Ollama single-stream",
     )
     bars = ax1.bar(
         [f"AnyNPU Torch\nbatch {best_batch}", "Ollama\nsingle-stream"],
@@ -208,10 +207,10 @@ def plot_comparison(data: dict, output: Path) -> None:
     style_axis(
         ax2,
         "Single-stream throughput",
-        "Same model, batch 1: compiled static-cache fp16 vs Ollama Q4_0 runtime",
+        "Same model, batch 1: AnyNPU Triton int8 CUDA graph vs Ollama Q4_0 runtime",
     )
     bars2 = ax2.bar(
-        ["AnyNPU Torch\nbatch 1", "Ollama\nsingle-stream"],
+        ["AnyNPU Torch\nbatch 1 (int8)", "Ollama\nsingle-stream (Q4_0)"],
         [single, ollama],
         color=[ANYNPU_COLOR, OLLAMA_COLOR],
         width=0.55,
@@ -228,14 +227,21 @@ def plot_comparison(data: dict, output: Path) -> None:
             fontweight="bold",
             color=TEXT_COLOR,
         )
+    anynpu_single_speedup = single / ollama if ollama > 0 else 0.0
+    if anynpu_single_speedup >= 1.0:
+        single_label = f"AnyNPU {anynpu_single_speedup:.2f}× faster single-stream"
+        single_label_color = ANYNPU_COLOR
+    else:
+        single_label = f"Ollama {1.0 / anynpu_single_speedup:.1f}× faster single-stream"
+        single_label_color = OLLAMA_COLOR
     ax2.text(
         0.5,
         0.90,
-        f"Ollama {single_ratio:.1f}× faster single-stream",
+        single_label,
         transform=ax2.transAxes,
         ha="center",
         fontsize=11,
-        color=OLLAMA_COLOR,
+        color=single_label_color,
         fontweight="bold",
     )
     ax2.set_ylim(0, max(single, ollama) * 1.4)
@@ -243,7 +249,7 @@ def plot_comparison(data: dict, output: Path) -> None:
     fig.text(
         0.01,
         0.01,
-        "Data: benchmarks/smollm-135m-t4-colab.json · Colab T4, SmolLM-135M (AnyNPU fp16 vs Ollama Q4_0), prompt Hello, 32 generated tokens",
+        "Data: benchmarks/smollm-135m-t4-colab.json · Colab T4, SmolLM-135M (AnyNPU single-stream int8 Triton CUDA graph, batched fp16; Ollama Q4_0), prompt Hello, 32 generated tokens",
         fontsize=8,
         color=MUTED_COLOR,
     )

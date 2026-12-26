@@ -6,8 +6,10 @@ Two AnyNPU backends are measured:
 1. Rust ``anynpu-llm`` CPU engine (Q4 block-64, greedy, repeat penalty 1.1),
    swept over CPU thread counts. It remains CPU-only at 0.5.0.
 2. AnyNPU's PyTorch accelerator backend (``anynpu.torch_llm.TorchLlmEngine``),
-   using PyTorch + Transformers on CUDA/MPS/CPU in float16 on GPU, swept over
-   batch sizes with decode-only tokens/s and sampled GPU utilization.
+   using PyTorch + Transformers on CUDA/MPS/CPU. On CUDA with default
+   ``--compile``, batch 1 uses the Triton int8 CUDA-graph single-stream decoder
+   and larger batches use the fp16 batched decode loop, swept with decode-only
+   tokens/s and sampled GPU utilization.
 
 Run on Colab after cloning the repository and building Rust::
 
@@ -268,7 +270,7 @@ def main() -> int:
         "--compile",
         action=argparse.BooleanOptionalAction,
         default=None,
-        help="Compiled static-cache decode on CUDA (default: on for CUDA; use --no-compile to disable).",
+        help="Fast compiled decode on CUDA (Triton int8 single-stream graph, with compiled static-cache fallback; default: on for CUDA; use --no-compile to disable).",
     )
     parser.add_argument(
         "--anynpu-hf-gpu",

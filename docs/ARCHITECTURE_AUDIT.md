@@ -170,7 +170,7 @@ core section), `__init__.py` (exports; version kept `0.5.0`).
 | Rust core workspace (all 12 crates) + C ABI + `anynpu-rs` CLI | `IMPLEMENTED AND VERIFIED` | std-only, panic isolation, 81 tests |
 | Paged KV cache, prefix caching, continuous batching, chunked prefill, streaming/cancel, sampling, repeat penalty | `IMPLEMENTED AND VERIFIED` | Rust tests + SmolLM-135M CPU run |
 | LLM Llama/Mistral/Qwen2/SmolLM CPU execution, optimized Q4/Q8 block-64 kernels, NEON SDOT, NEON activation quantization/RMSNorm, group-3 fused attention, fused projections, cached RoPE, vectorized SiLU/softmax, multithreaded worker pool | `IMPLEMENTED AND VERIFIED` on Apple M1 CPU | Rust tests + real SmolLM-135M runs; public 30-cycle benchmark 441.5 vs Ollama CPU 396.2 tok/s aggregate mean (+11.5%, +12.3% paired median, 22/30 wins); shared-machine load varies results |
-| PyTorch accelerator LLM backend (CUDA/MPS/CPU, batched decode, compiled static KV-cache single-stream, decode-only benchmarking) | `IMPLEMENTED AND VERIFIED` on Tesla T4 CUDA and CPU | Real SmolLM-135M T4 run: 21,548.32 tok/s median aggregate at batch 1536, 32 tokens, 99.8% avg / 100% max GPU utilization; Ollama same-T4 515.83 tok/s single-stream; single-stream compiled static-cache 118.9–151.7 tok/s; CLI/tests cover CPU path |
+| PyTorch accelerator LLM backend (CUDA/MPS/CPU, batched decode, Triton int8 CUDA-graph single-stream, decode-only benchmarking) | `IMPLEMENTED AND VERIFIED` on Tesla T4 CUDA and CPU | Real SmolLM-135M T4 run: 708.84 tok/s median single-stream (Triton int8 CUDA graph, vs Ollama 521.82), 19,519.67 tok/s median aggregate at batch 1024 fp16, 99.9% avg / 100% max GPU utilization; CLI/tests cover CPU path |
 | Q4 quantized quality for tiny models (no repeat penalty) | `PARTIALLY IMPLEMENTED` | Q4 block-64 changes SmolLM-135M greedy output and degenerates without repeat penalty; coherent with `--repeat-penalty 1.1`; Q8 preserves coherent output |
 | HF BPE tokenizer in Rust | `PARTIALLY IMPLEMENTED` | Loaded through Python `transformers` adapter |
 | Batched/prefill optimized LLM kernels | `PARTIALLY IMPLEMENTED` | Parallel row×seq GEMV; prefill still token-by-token, no tiled batched GEMM |
@@ -400,10 +400,12 @@ this VM; both runtimes were CPU-only.
    +12.3% paired median, 22/30 wins; shared load varies results), and still
    has no FlashAttention, GPU/NPU offload or device-resident weight
    management, with token-by-token prefill. `anynpu.torch_llm` adds PyTorch/
-   Transformers CUDA/MPS/CPU execution (verified on Tesla T4: 21,548 tok/s
-   aggregate at batch 1536, 99.8–100% GPU utilization; single-stream 118.9
-   tok/s, 151.7 earlier same-commit verification, vs Ollama 515.8; the gap is
-   fp16 vs Q4_0 precision). Q4 is lossy: on SmolLM-135M greedy decoding degenerates
+   Transformers CUDA/MPS/CPU execution (verified on Tesla T4: 708.84 tok/s
+   single-stream with the Triton int8 CUDA-graph decoder vs Ollama 521.82;
+   19,519.67 tok/s aggregate at batch 1024 fp16, 99.9–100% GPU utilization).
+   The single-stream Triton path uses int8 group-64 weight-only quantization,
+   is greedy and limited to 256 positions with fallback to fp16 otherwise.
+   Q4 is lossy: on SmolLM-135M greedy decoding degenerates
    without repeat penalty; Q8/F32 are the quality references. Results vary
    with background system load.
 2. **Hugging Face BPE tokenizer is not native Rust.** Real BPE checkpoints
